@@ -187,12 +187,13 @@ class AttendanceViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=["post"])
     def mark_present(self, request):
-        """Super-admin only. Authorize an employee as Present (on time) when
-        they reached the office on time but forgot to check in. Creates the
-        day's record or corrects an existing Late/Absent one, and records who
-        did it and why. Body: employee_id, reason (required), date (optional,
-        YYYY-MM-DD, default today), check_in_time (optional HH:MM, default
-        10:00 shift start)."""
+        """Super-admin only. Mark attendance for an employee at any time of day
+        (e.g. they forgot to check in). Creates the day's record or corrects
+        an existing one, and records who did it and why. Body: employee_id,
+        reason (required), date (optional, YYYY-MM-DD, default today),
+        check_in_time (optional HH:MM, default 10:00 shift start; may not be
+        in the future), status (optional PRESENT/LATE/HALF_DAY, default
+        PRESENT)."""
         admin = request.user
         if not can_authorize_attendance(admin):
             raise PermissionDenied("You are not authorized to manually mark attendance.")
@@ -216,9 +217,15 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             in_time = datetime.strptime(raw_time, "%H:%M").time() if raw_time else SHIFT_START
         except (TypeError, ValueError):
             raise ValidationError({"check_in_time": "Use the format HH:MM."})
-        if in_time > LATE_AFTER:
-            raise ValidationError({"check_in_time": "Time-stamp must be within the on-time window (up to 10:30 AM)."})
         check_in = timezone.make_aware(datetime.combine(day, in_time))
+        if not raw_time and check_in > timezone.now():
+            check_in = timezone.now()
+        if check_in > timezone.now():
+            raise ValidationError({"check_in_time": "Arrival time cannot be in the future."})
+
+        status_value = request.data.get("status") or Attendance.Status.PRESENT
+        if status_value not in (Attendance.Status.PRESENT, Attendance.Status.LATE, Attendance.Status.HALF_DAY):
+            raise ValidationError({"status": "Status must be PRESENT, LATE or HALF_DAY."})
 
         obj, _ = Attendance.objects.update_or_create(
             employee_id=target.id,
@@ -226,7 +233,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             defaults={
                 "employee_username": target.username,
                 "department_id": target.department_id,
-                "status": Attendance.Status.PRESENT,
+                "status": status_value,
                 "check_in": check_in,
                 "is_manual": True,
                 "marked_by_id": admin.id,

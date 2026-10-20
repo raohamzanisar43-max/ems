@@ -115,8 +115,15 @@ const ROLE_LABELS = {
   EMPLOYEE: "Employee",
 };
 
+// Saturday is a working day; Sunday is the only weekly off.
+function isWeeklyOff(date) {
+  return date.getDay() === 0;
+}
+
+// Local calendar date (toISOString gives the UTC date, which can be a day off).
 function todayStr() {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function pad2(n) {
@@ -327,7 +334,7 @@ function MyAttendancePanel({ user }) {
         day,
         dayLabel: date.toLocaleDateString("en-US", { weekday: "short" }),
         record: recordsByDate[dateStr] || null,
-        isWeekend: date.getDay() === 0 || date.getDay() === 6,
+        isWeekend: isWeeklyOff(date),
       });
     }
     return out.reverse();
@@ -538,7 +545,10 @@ function MyAttendancePanel({ user }) {
 /* ============================== Manager: employee detail drill-down ============================== */
 
 function MarkPresentModal({ employee, dateStr, onClose, onDone }) {
-  const [time, setTime] = useState("10:00");
+  const isToday = dateStr === todayStr();
+  const nowHHMM = `${pad2(new Date().getHours())}:${pad2(new Date().getMinutes())}`;
+  const [time, setTime] = useState(isToday && nowHHMM < "10:00" ? nowHHMM : "10:00");
+  const [status, setStatus] = useState("PRESENT");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -556,12 +566,13 @@ function MarkPresentModal({ employee, dateStr, onClose, onDone }) {
         employee_id: employee.id,
         date: dateStr,
         check_in_time: time,
+        status,
         reason: reason.trim(),
       });
       onDone();
     } catch (err) {
       const d = err?.response?.data;
-      setError(d?.detail || d?.reason || d?.check_in_time || d?.date || "Couldn't mark attendance.");
+      setError(d?.detail || d?.reason || d?.check_in_time || d?.status || d?.date || "Couldn't mark attendance.");
       setBusy(false);
     }
   }
@@ -572,16 +583,27 @@ function MarkPresentModal({ employee, dateStr, onClose, onDone }) {
         <div>
           <h3 className="font-display text-lg font-extrabold text-ink">Authorize Attendance</h3>
           <p className="text-xs text-muted mt-1">
-            Mark <span className="font-semibold text-ink">{employeeName(employee)}</span> as Present (on time) for{" "}
+            Mark attendance for <span className="font-semibold text-ink">{employeeName(employee)}</span> on{" "}
             <span className="font-semibold text-ink">{dateStr}</span>. This action is logged with your name.
           </p>
         </div>
         <ErrorBanner message={error} />
-        <label className="block text-xs font-medium text-muted">
-          Arrival time (on-time window: up to 10:30 AM)
-          <input type="time" value={time} max="10:30" onChange={(e) => setTime(e.target.value)} required
-            className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm text-ink" />
-        </label>
+        <div className="grid grid-cols-2 gap-3">
+          <label className="block text-xs font-medium text-muted">
+            Status
+            <select value={status} onChange={(e) => setStatus(e.target.value)}
+              className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm text-ink bg-white">
+              <option value="PRESENT">Present</option>
+              <option value="LATE">Late</option>
+              <option value="HALF_DAY">Half day</option>
+            </select>
+          </label>
+          <label className="block text-xs font-medium text-muted">
+            Arrival time
+            <input type="time" value={time} max={isToday ? nowHHMM : undefined} onChange={(e) => setTime(e.target.value)} required
+              className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm text-ink" />
+          </label>
+        </div>
         <label className="block text-xs font-medium text-muted">
           Reason (required)
           <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500}
@@ -590,7 +612,7 @@ function MarkPresentModal({ employee, dateStr, onClose, onDone }) {
         </label>
         <div className="flex justify-end gap-2">
           <button type="button" onClick={onClose} className="px-4 py-2 rounded-lg bg-panel2 border border-line text-sm text-ink hover:bg-line transition">Cancel</button>
-          <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Mark Present"}</Button>
+          <Button type="submit" disabled={busy}>{busy ? "Saving…" : "Mark Attendance"}</Button>
         </div>
       </form>
     </div>
@@ -649,8 +671,7 @@ function EmployeeAttendanceDetail({ employee, onBack }) {
     for (let d = 1; d <= daysInMonth; d++) {
       const dateStr = isoDate(viewYear, viewMonth, d);
       const date = new Date(viewYear, viewMonth - 1, d);
-      const dow = date.getDay();
-      const isWeekend = dow === 0 || dow === 6;
+      const isWeekend = isWeeklyOff(date);
       const record = recordsByDate[dateStr];
       out.push({
         dateStr,
@@ -776,10 +797,10 @@ function EmployeeAttendanceDetail({ employee, onBack }) {
                         <td className="px-1 py-2 text-muted font-mono whitespace-nowrap">{d.record?.hours_worked || "—"}</td>
                         <td className="px-1 py-2 text-muted whitespace-nowrap">{d.record?.location_display || "—"}</td>
                         <td className="px-1 py-2 whitespace-nowrap">
-                          {d.isWeekend ? (
-                            <span className="text-xs text-muted">Weekly Off</span>
-                          ) : d.record ? (
+                          {d.record ? (
                             <StatusPill status={d.record.status} />
+                          ) : d.isWeekend ? (
+                            <span className="text-xs text-muted">Weekly Off</span>
                           ) : (
                             <span className="text-xs text-muted">No record</span>
                           )}
@@ -791,9 +812,9 @@ function EmployeeAttendanceDetail({ employee, onBack }) {
                         </td>
                         {isAdmin && (
                           <td className="px-1 py-2 whitespace-nowrap">
-                            {!d.isWeekend && d.dateStr <= todayStr() && d.record?.status !== "PRESENT" && (
+                            {d.dateStr <= todayStr() && (!d.isWeekend || d.record) && d.record?.status !== "PRESENT" && (
                               <button onClick={() => setMarkDate(d.dateStr)} className="text-xs font-semibold text-signal hover:underline">
-                                Mark Present
+                                Mark Attendance
                               </button>
                             )}
                           </td>

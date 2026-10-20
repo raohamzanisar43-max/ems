@@ -49,6 +49,18 @@ class MarkPresentTests(APITestCase):
         self.assertTrue(res.data["is_manual"])
         self.assertEqual(res.data["marked_by_username"], "superAdmin")
 
+    def test_admin_can_mark_a_past_day_at_any_time_with_status(self):
+        self.client.force_authenticate(self.admin)
+        payload = {**self.payload, "date": "2026-01-10", "check_in_time": "14:00", "status": "LATE"}
+        res = self.client.post(URL + "mark_present/", payload, format="json")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["status"], "LATE")
+
+    def test_future_time_rejected(self):
+        self.client.force_authenticate(self.admin)
+        payload = {**self.payload, "date": "2999-01-01"}
+        self.assertEqual(self.client.post(URL + "mark_present/", payload, format="json").status_code, 400)
+
     def test_corrects_existing_late_record(self):
         today = timezone.localtime(timezone.now()).date()
         Attendance.objects.create(employee_id=self.emp.id, employee_username="emp", date=today, status="LATE")
