@@ -11,6 +11,7 @@ import {
   Button,
   Pagination,
 } from "../components/ui";
+import { REPORT_PERIODS, downloadTaskCsv, printTaskReport } from "../utils/taskReports";
 
 const STATUS_OPTIONS = ["PENDING", "IN_PROGRESS", "COMPLETED"];
 const PRIORITY_OPTIONS = ["HIGH", "MEDIUM", "LOW"];
@@ -216,6 +217,9 @@ export default function Tasks() {
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [priorityFilter, setPriorityFilter] = useState("ALL");
   const [listPage, setListPage] = useState(1);
+  const [showReports, setShowReports] = useState(false);
+  const [reportPeriod, setReportPeriod] = useState("daily");
+  const [reportScope, setReportScope] = useState("all");
   const [nowTime, setNowTime] = useState(Date.now());
 
   useEffect(() => {
@@ -315,92 +319,15 @@ export default function Tasks() {
     }
   }
 
-  function downloadTaskReport(period) {
-    const now = new Date();
-    const start = new Date(now);
-    if (period === "weekly") start.setDate(now.getDate() - 7);
-    else start.setMonth(now.getMonth() - 1);
-    const startStr = start.toISOString().slice(0, 10);
-    const endStr = todayStr();
-
-    const myTasks = allTasks
-      .filter((t) => t.assigned_to_id === user?.id)
-      .filter((t) => {
-        const created = (t.created_at || "").slice(0, 10);
-        return created >= startStr && created <= endStr;
-      })
-      .sort((a, b) => (a.created_at || "").localeCompare(b.created_at || ""));
-
-    const win = window.open("", "_blank", "width=800,height=900");
-    if (!win) return;
-    const periodLabel = period === "weekly" ? "Weekly" : "Monthly";
-    const completedCount = myTasks.filter((t) => t.status === "COMPLETED").length;
-
-    const rows = myTasks.length
-      ? myTasks
-          .map(
-            (t) => `
-        <tr>
-          <td><strong>${t.title}</strong></td>
-          <td>${t.priority}</td>
-          <td>${t.status.replace("_", " ")}</td>
-          <td>${formatDateTime(t.created_at)}</td>
-          <td>${t.due_date || "—"}</td>
-          <td>${t.completed_at ? formatDateTime(t.completed_at) : "—"}</td>
-          <td>${t.status === "COMPLETED" ? calculateDuration(t.started_at || t.created_at, t.completed_at) : (t.status === "IN_PROGRESS" ? calculateDuration(t.started_at || t.created_at, Date.now()) + " (active)" : "—")}</td>
-        </tr>`
-          )
-          .join("")
-      : `<tr><td colspan="7" style="text-align:center;color:#8A93A6;padding:20px 0;">No tasks in this period.</td></tr>`;
-
-    win.document.write(`
-      <!doctype html>
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <title>${periodLabel} Task Report — ${user?.username}</title>
-          <style>
-            body { font-family: 'Inter', Arial, sans-serif; color: #1F2430; padding: 40px; max-width: 850px; margin: 0 auto; }
-            .brand { display: flex; align-items: center; justify-content: space-between; border-bottom: 3px solid #1C73C9; padding-bottom: 14px; margin-bottom: 20px; }
-            h1 { font-size: 20px; margin: 0; color: #071B2E; }
-            .tag { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: #1C73C9; font-weight: 700; }
-            .muted { color: #8A93A6; font-size: 12px; margin-bottom: 6px; }
-            table { width: 100%; border-collapse: collapse; margin-top: 16px; }
-            th { text-align: left; font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; color: #8A93A6; padding: 8px 6px; border-bottom: 2px solid #E7EAF1; }
-            td { padding: 10px 6px; border-bottom: 1px solid #E7EAF1; font-size: 12px; }
-            .summary { display: flex; gap: 24px; margin-top: 18px; }
-            .summary div { font-size: 13px; color: #8A93A6; }
-            .summary strong { display: block; font-size: 18px; color: #071B2E; }
-            .footer { margin-top: 32px; font-size: 11px; color: #8A93A6; text-align: center; }
-          </style>
-        </head>
-        <body>
-          <div class="brand">
-            <h1>Novu Labs</h1>
-            <span class="tag">${periodLabel} Task Report</span>
-          </div>
-          <div class="muted">Employee</div>
-          <div style="font-size:15px;font-weight:600;margin-bottom:12px;">${user?.username}</div>
-          <div class="muted">Period</div>
-          <div style="font-size:15px;font-weight:600;">${startStr} to ${endStr}</div>
-          <div class="summary">
-            <div><strong>${myTasks.length}</strong>Total</div>
-            <div><strong>${completedCount}</strong>Completed</div>
-            <div><strong>${myTasks.length - completedCount}</strong>Pending / In progress</div>
-          </div>
-          <table>
-            <thead>
-              <tr><th>Title</th><th>Priority</th><th>Status</th><th>Created At</th><th>Due date</th><th>Completed At</th><th>Duration</th></tr>
-            </thead>
-            <tbody>${rows}</tbody>
-          </table>
-          <div class="footer">Generated by Novu Labs EMS · ${new Date().toLocaleString()}</div>
-        </body>
-      </html>
-    `);
-    win.document.close();
-    win.focus();
-    win.onload = () => win.print();
+  function runReport(format, period = reportPeriod) {
+    const allEmployees = canAssign && reportScope === "all";
+    const scoped = allEmployees ? allTasks : allTasks.filter((t) => t.assigned_to_id === user?.id);
+    const scopeLabel = allEmployees ? "All employees" : user?.username || "me";
+    if (format === "csv") {
+      downloadTaskCsv({ tasks: scoped, period, scopeLabel });
+    } else if (!printTaskReport({ tasks: scoped, period, scopeLabel, allEmployees })) {
+      setError("Pop-up blocked — allow pop-ups to generate the PDF report.");
+    }
   }
 
   const today = todayStr();
@@ -462,11 +389,17 @@ export default function Tasks() {
         icon="fa-solid fa-list-check"
         action={
           <div className="flex items-center gap-2 flex-wrap">
-            <Button variant="ghost" onClick={() => downloadTaskReport("weekly")}>
+            <Button variant="ghost" onClick={() => runReport("pdf", "daily")}>
+              <i className="fa-solid fa-file-arrow-down"></i> Today report
+            </Button>
+            <Button variant="ghost" onClick={() => runReport("pdf", "weekly")}>
               <i className="fa-solid fa-file-arrow-down"></i> Weekly report
             </Button>
-            <Button variant="ghost" onClick={() => downloadTaskReport("monthly")}>
+            <Button variant="ghost" onClick={() => runReport("pdf", "monthly")}>
               <i className="fa-solid fa-file-arrow-down"></i> Monthly report
+            </Button>
+            <Button variant="ghost" onClick={() => setShowReports((s) => !s)}>
+              <i className="fa-solid fa-file-csv"></i> CSV / options
             </Button>
             <Button onClick={() => setShowForm((s) => !s)}>
               <i className={`fa-solid ${showForm ? "fa-xmark" : "fa-plus"}`}></i>
@@ -477,6 +410,48 @@ export default function Tasks() {
       />
 
       <ErrorBanner message={error} />
+
+      {showReports && (
+        <Card className="p-5 mb-5">
+          <h3 className="text-sm font-bold text-ink mb-3">Generate report</h3>
+          <div className="flex flex-wrap items-end gap-4">
+            <label className="text-xs text-muted font-medium">
+              Period
+              <select
+                value={reportPeriod}
+                onChange={(e) => setReportPeriod(e.target.value)}
+                className="block mt-1 px-3 py-2 rounded-lg border border-line bg-panel text-sm text-ink"
+              >
+                {Object.entries(REPORT_PERIODS).map(([k, p]) => (
+                  <option key={k} value={k}>{p.label}</option>
+                ))}
+              </select>
+            </label>
+            {canAssign && (
+              <label className="text-xs text-muted font-medium">
+                Employees
+                <select
+                  value={reportScope}
+                  onChange={(e) => setReportScope(e.target.value)}
+                  className="block mt-1 px-3 py-2 rounded-lg border border-line bg-panel text-sm text-ink"
+                >
+                  <option value="all">All employees</option>
+                  <option value="mine">Only my tasks</option>
+                </select>
+              </label>
+            )}
+            <Button onClick={() => runReport("pdf")} disabled={loading}>
+              <i className="fa-solid fa-file-pdf"></i> PDF report
+            </Button>
+            <Button variant="ghost" onClick={() => runReport("csv")} disabled={loading}>
+              <i className="fa-solid fa-file-csv"></i> Download CSV
+            </Button>
+          </div>
+          <p className="text-[11px] text-muted mt-3">
+            Includes every task created, started, due or completed in the period, with full description, status and duration.
+          </p>
+        </Card>
+      )}
 
       {/* ================= DASHBOARD ================= */}
       {loading ? (
