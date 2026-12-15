@@ -8,6 +8,10 @@ Rule of thumb across the whole system:
 from rest_framework import permissions
 
 
+def is_superadmin(user):
+    return bool(user and user.is_authenticated and (user.is_superuser or user.role == "ADMIN"))
+
+
 class IsCEOorHR(permissions.BasePermission):
     def has_permission(self, request, view):
         u = request.user
@@ -24,9 +28,8 @@ class DepartmentScopedQuerysetMixin:
     def get_queryset(self):
         qs = super().get_queryset()
         user = self.request.user
-        if user.can_see_all_departments:
+        # Only the super admin sees everything; everyone else sees only their own records.
+        if is_superadmin(user):
             return qs
-        if user.is_team_lead:
-            return qs.filter(**{self.department_field: user.department_id})
         owner_field = getattr(self, "owner_field", "assigned_to_id")
         return qs.filter(**{owner_field: user.id})

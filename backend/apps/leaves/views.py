@@ -3,6 +3,7 @@ from rest_framework import viewsets, permissions
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.response import Response
+from apps.common.permissions import is_superadmin
 from .models import LeaveRequest
 from .serializers import LeaveRequestSerializer, ReviewLeaveRequestSerializer
 
@@ -20,10 +21,9 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
     def get_queryset(self):
         user = self.request.user
         qs = LeaveRequest.objects.all()
-        if user.can_see_all_departments:
+        # Only the super admin sees everyone's leaves; others see only their own.
+        if is_superadmin(user):
             return qs
-        if user.is_team_lead:
-            return qs.filter(department_id=user.department_id)
         return qs.filter(employee_id=user.id)
 
     def perform_create(self, serializer):
