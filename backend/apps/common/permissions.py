@@ -28,8 +28,14 @@ class DepartmentScopedQuerysetMixin:
     def get_queryset(self):
         qs = super().get_queryset()
         user = self.request.user
-        # Only the super admin sees everything; everyone else sees only their own records.
+        # Only the super admin sees everything; team leads also see their department; everyone else sees only their own records.
         if is_superadmin(user):
             return qs
         owner_field = getattr(self, "owner_field", "assigned_to_id")
+        if user.is_team_lead:
+            # A team lead sees their own records plus everyone in their department.
+            from django.db.models import Q
+            return qs.filter(
+                Q(**{self.department_field: user.department_id}) | Q(**{owner_field: user.id})
+            )
         return qs.filter(**{owner_field: user.id})
