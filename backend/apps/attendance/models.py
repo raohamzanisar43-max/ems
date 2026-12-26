@@ -33,6 +33,10 @@ class Attendance(models.Model):
     mark_reason = models.CharField(max_length=500, blank=True, default="")
     marked_at = models.DateTimeField(null=True, blank=True)
 
+    # Set once the "you forgot to check out" email has gone out, so the
+    # scheduler never emails the same person twice for the same day.
+    checkout_reminder_sent_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         unique_together = ["employee_id", "date"]
         ordering = ["-date"]

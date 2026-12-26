@@ -96,3 +96,46 @@ class CsvTimezoneTests(APITestCase):
         self.client.force_authenticate(emp)
         res = self.client.get(URL + "export_csv/", {"year": 2026, "month": 1})
         self.assertIn("10:00 AM", res.content.decode())
+
+
+class CheckoutReminderTests(APITestCase):
+    def setUp(self):
+        from django.core import mail  # noqa: F401
+        self.emp = User.objects.create_user(
+            username="forgetful", password="pw", role="EMPLOYEE", email="forgetful@example.com")
+        self.done = User.objects.create_user(
+            username="done", password="pw", role="EMPLOYEE", email="done@example.com")
+        self.admin = User.objects.create_user(
+            username="boss", password="pw", role="ADMIN", email="boss@example.com")
+        today = timezone.localdate()
+        stamp = timezone.now()
+        Attendance.objects.create(employee_id=self.emp.id, employee_username="forgetful", date=today, check_in=stamp)
+        Attendance.objects.create(employee_id=self.done.id, employee_username="done", date=today,
+                                  check_in=stamp, check_out=stamp)
+
+    def run_cmd(self, **kw):
+        from django.core.management import call_command
+        call_command("send_checkout_reminders", stdout=__import__("io").StringIO(), **kw)
+
+    def test_emails_only_those_who_forgot_and_summarises_to_admin(self):
+        from django.core import mail
+        self.run_cmd(force=True)
+        recipients = {r for m in mail.outbox for r in m.to}
+        self.assertIn("forgetful@example.com", recipients)
+        self.assertIn("boss@example.com", recipients)
+        self.assertNotIn("done@example.com", recipients)
+
+    def test_sent_once_only(self):
+        from django.core import mail
+        self.run_cmd(force=True)
+        first = len(mail.outbox)
+        self.run_cmd(force=True)
+        self.assertEqual(len(mail.outbox), first)
+
+    def test_nothing_before_reminder_time(self):
+        from django.core import mail
+        with mock.patch.dict("os.environ", {"CHECKOUT_REMINDER_TIME": "23:59"}), \
+                mock.patch("apps.attendance.management.commands.send_checkout_reminders.timezone.now",
+                           return_value=at(9, 0)):
+            self.run_cmd()
+        self.assertEqual(len(mail.outbox), 0)
