@@ -80,6 +80,9 @@ export function AuthProvider({ children }) {
           can_manage_tasks_all:
             claims.can_manage_tasks_all,
 
+          granted_permissions:
+            claims.granted_permissions,
+
           profile_picture_url:
             null,
         };
@@ -157,7 +160,7 @@ export function AuthProvider({ children }) {
           ...user,
           ...(data.user || {}),
           id: user.id,
-          role: user.role,
+          department_id: data.user?.department ?? null,
         };
 
         localStorage.setItem(
@@ -182,8 +185,9 @@ export function AuthProvider({ children }) {
     [
       "ADMIN",
       "CEO",
-      "CTO",
       "HR",
+      "COO",
+      "OPERATION_MANAGER",
     ].includes(user?.role);
 
 
@@ -202,15 +206,48 @@ export function AuthProvider({ children }) {
   const isCTO =
     user?.role === "CTO";
 
+  const isBusinessHead =
+    user?.role === "BUSINESS_HEAD";
+
+  // Manages specific departments only: a team lead their own, the CTO
+  // Development, a business head Sales and Marketing.
+  const isDepartmentManager =
+    isTeamLead || isCTO || isBusinessHead;
+
+  // Given by HR/Admin, personally or through a custom role.
+  const hasGrant = (permission) =>
+    (user?.granted_permissions || []).includes(permission);
+
+  const canSeeAllEmployees =
+    canSeeAllDepartments ||
+    hasGrant("can_manage_employees");
+
+  const canSeeOtherEmployees =
+    canSeeAllEmployees ||
+    isDepartmentManager;
+
+  // The COO has the same full access as an admin.
   const isAdmin =
-    user?.role === "ADMIN";
+    ["ADMIN", "COO"].includes(user?.role);
+
+
+  // They see every department but are view-only.
+  const isViewOnlyManager =
+    user?.role === "OPERATION_MANAGER";
+
+  const canManageAllDepartments =
+    isAdmin || isHR || isCEO;
+
+  const canEditAllEmployees =
+    canManageAllDepartments ||
+    hasGrant("can_manage_employees");
 
 
   const canManageEmployees =
     user?.can_manage_employees ??
     (
-      canSeeAllDepartments ||
-      isTeamLead
+      canManageAllDepartments ||
+      isDepartmentManager
     );
 
 
@@ -226,16 +263,16 @@ export function AuthProvider({ children }) {
   const canReviewLeavesReports =
     user?.can_review_leaves_reports ??
     (
-      canSeeAllDepartments ||
-      isTeamLead
+      canManageAllDepartments ||
+      isDepartmentManager
     );
 
 
   const canManageTasksAll =
     user?.can_manage_tasks_all ??
     (
-      canSeeAllDepartments ||
-      isTeamLead
+      canManageAllDepartments ||
+      isDepartmentManager
     );
 
 
@@ -251,12 +288,19 @@ export function AuthProvider({ children }) {
         loading,
 
         canSeeAllDepartments,
+        canSeeAllEmployees,
+        canManageAllDepartments,
+        canEditAllEmployees,
 
         isTeamLead,
+        isDepartmentManager,
+        isBusinessHead,
+        canSeeOtherEmployees,
         isFinance,
         isHR,
         isCEO,
         isCTO,
+        isViewOnlyManager,
         isAdmin,
 
         canManageEmployees,

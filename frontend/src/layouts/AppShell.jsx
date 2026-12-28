@@ -13,6 +13,7 @@ import {
 
 import { useAuth } from "../context/useAuth";
 import api from "../api/client";
+import NotificationBell from "../components/NotificationBell";
 import { ShellToastContext } from "./ShellToastContext";
 import "./AppShell.css";
 
@@ -20,8 +21,13 @@ import "./AppShell.css";
 const ROLE_LABELS = {
   ADMIN: "Admin",
   CEO: "CEO",
+  COO: "COO",
   CTO: "CTO",
   HR: "HR",
+  OPERATION_MANAGER: "Operation Manager",
+  BUSINESS_HEAD: "Business Head",
+  INFORMATION_SECURITY: "Information Security",
+  PROJECT_MANAGER: "Project Manager",
   FINANCE: "Finance",
   TEAM_LEAD: "Team Lead",
   EMPLOYEE: "Employee",
@@ -122,13 +128,12 @@ export default function AppShell() {
   const {
     user,
     logout,
-    canSeeAllDepartments,
-    isFinance,
+    canSeeOtherEmployees,
+    canManagePayroll,
     isHR,
     isAdmin,
     isCEO,
     isCTO,
-    isTeamLead,
   } = useAuth();
 
   const navigate = useNavigate();
@@ -355,9 +360,7 @@ export default function AppShell() {
             )}
 
 
-            {(isFinance ||
-              isHR ||
-              isAdmin) && (
+            {canManagePayroll && (
               <NavItem
                 to="/payroll"
                 icon="fa-solid fa-money-check-dollar"
@@ -367,8 +370,7 @@ export default function AppShell() {
             )}
 
 
-            {(canSeeAllDepartments ||
-              isTeamLead) && (
+            {canSeeOtherEmployees && (
               <NavItem
                 to="/employees"
                 icon="fa-solid fa-users"
@@ -464,20 +466,7 @@ export default function AppShell() {
               </span>
 
 
-              <button
-                onClick={() =>
-                  showToast(
-                    "No new notifications",
-                    "info"
-                  )
-                }
-                className="w-9 h-9 rounded-xl bg-panel2 border border-line text-ink hover:bg-line transition relative flex items-center justify-center"
-                aria-label="Notifications"
-              >
-                <i className="fa-regular fa-bell text-sm"></i>
-
-                <span className="absolute top-2 right-2 w-1.5 h-1.5 bg-signal rounded-full"></span>
-              </button>
+              <NotificationBell onNew={showToast} />
 
 
               <button

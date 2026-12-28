@@ -1,15 +1,8 @@
 import { useState } from "react";
 import api from "../api/client";
 import { usePaginatedList } from "../hooks/usePaginatedList";
+import { PERMISSIONS as PERMISSION_FIELDS } from "../constants/access";
 import { PageHeader, Card, EmptyState, Loading, ErrorBanner, SuccessBanner, Button, Pagination } from "../components/ui";
-
-const PERMISSION_FIELDS = [
-  { key: "can_see_all_departments", label: "See all departments" },
-  { key: "can_manage_employees", label: "Manage employees" },
-  { key: "can_manage_payroll", label: "Manage payroll" },
-  { key: "can_review_leaves_reports", label: "Review leaves & reports" },
-  { key: "can_manage_tasks_all", label: "Manage all tasks" },
-];
 
 const emptyForm = {
   name: "",

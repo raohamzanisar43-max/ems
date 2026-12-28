@@ -5,6 +5,7 @@ class LeaveRequest(models.Model):
     class LeaveType(models.TextChoices):
         SICK = "SICK", "Sick"
         CASUAL = "CASUAL", "Casual"
+        SHORT = "SHORT", "Short"
         ANNUAL = "ANNUAL", "Annual"
         UNPAID = "UNPAID", "Unpaid"
         OTHER = "OTHER", "Other"
@@ -21,6 +22,9 @@ class LeaveRequest(models.Model):
     leave_type = models.CharField(max_length=20, choices=LeaveType.choices, default=LeaveType.CASUAL)
     start_date = models.DateField()
     end_date = models.DateField()
+    # Only for SHORT leave: a few hours on a single day.
+    start_time = models.TimeField(null=True, blank=True)
+    end_time = models.TimeField(null=True, blank=True)
     reason = models.TextField(blank=True)
 
     status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)

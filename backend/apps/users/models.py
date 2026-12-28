@@ -13,6 +13,17 @@ class Department(models.Model):
         return self.name
 
 
+# Access HR/Admin can give to one person (User.extra_permissions) or to everyone
+# with a custom role (the CustomRole flags). Each one covers the whole company.
+GRANTABLE_PERMISSIONS = (
+    "can_see_all_departments",
+    "can_manage_employees",
+    "can_manage_payroll",
+    "can_review_leaves_reports",
+    "can_manage_tasks_all",
+)
+
+
 class CustomRole(models.Model):
     """
     HR/Admin-defined roles beyond the built-in system roles.
@@ -67,8 +78,13 @@ class User(AbstractUser):
     class Role(models.TextChoices):
         ADMIN = "ADMIN", "Admin"
         CEO = "CEO", "CEO"
+        COO = "COO", "COO"
         CTO = "CTO", "CTO"
         HR = "HR", "HR"
+        OPERATION_MANAGER = "OPERATION_MANAGER", "Operation Manager"
+        BUSINESS_HEAD = "BUSINESS_HEAD", "Business Head"
+        INFORMATION_SECURITY = "INFORMATION_SECURITY", "Information Security"
+        PROJECT_MANAGER = "PROJECT_MANAGER", "Project Manager"
         FINANCE = "FINANCE", "Finance"
         TEAM_LEAD = "TEAM_LEAD", "Team Lead"
         EMPLOYEE = "EMPLOYEE", "Employee"
@@ -175,13 +191,17 @@ class User(AbstractUser):
         related_name="users",
     )
 
+    # GRANTABLE_PERMISSIONS given to this person on top of their role.
+    extra_permissions = models.JSONField(default=list, blank=True)
+
     # ---------------------------------------------------------
     # Role helper properties
     # ---------------------------------------------------------
 
     @property
     def is_admin(self):
-        return self.role == self.Role.ADMIN
+        """Full access to everything: Admin and COO."""
+        return self.role in (self.Role.ADMIN, self.Role.COO)
 
     @property
     def is_ceo(self):
@@ -196,6 +216,16 @@ class User(AbstractUser):
         return self.role == self.Role.HR
 
     @property
+    def is_view_only_manager(self):
+        """Operation managers see every department's data but change only
+        their own records (and review their direct reports')."""
+        return self.role == self.Role.OPERATION_MANAGER
+
+    @property
+    def is_business_head(self):
+        return self.role == self.Role.BUSINESS_HEAD
+
+    @property
     def is_finance(self):
         return self.role == self.Role.FINANCE
 
@@ -204,34 +234,87 @@ class User(AbstractUser):
         return self.role == self.Role.TEAM_LEAD
 
     # ---------------------------------------------------------
+    # Department scope
+    # ---------------------------------------------------------
+
+    # Roles tied to fixed departments (by department code), whichever
+    # department the person's own account is in.
+    ROLE_DEPARTMENT_CODES = {
+        Role.CTO: ("DEV",),
+        Role.BUSINESS_HEAD: ("SALES", "MARKETING"),
+    }
+
+    # Fixed reporting lines, enforced by ReportingLineMixin in serializers.py.
+    REPORTS_TO = {
+        Role.INFORMATION_SECURITY: Role.OPERATION_MANAGER,
+        Role.PROJECT_MANAGER: Role.OPERATION_MANAGER,
+        Role.OPERATION_MANAGER: Role.COO,
+    }
+    # Roles that always belong to Development; their access is an employee's.
+    DEVELOPMENT_ROLES = (Role.INFORMATION_SECURITY, Role.PROJECT_MANAGER)
+
+    @property
+    def is_department_manager(self):
+        """Roles that manage specific departments (visible_department_ids)."""
+        return self.is_team_lead or self.is_cto or self.is_business_head
+
+    @property
+    def visible_department_ids(self):
+        """Departments a limited role can see besides its own records. Empty
+        for plain employees; roles that see everything don't use this."""
+        codes = self.ROLE_DEPARTMENT_CODES.get(self.role)
+        if codes:
+            return list(
+                Department.objects.filter(code__in=codes)
+                .values_list("id", flat=True)
+            )
+        if self.is_team_lead and self.department_id is not None:
+            return [self.department_id]
+        return []
+
+    def manages_department(self, department_id):
+        return (
+            self.is_department_manager
+            and department_id in self.visible_department_ids
+        )
+
+    # ---------------------------------------------------------
     # Permission properties
     # ---------------------------------------------------------
 
+    def has_grant(self, permission):
+        """Given by HR/Admin, personally or through a custom role."""
+        return permission in (self.extra_permissions or []) or bool(
+            self.custom_role_id and getattr(self.custom_role, permission)
+        )
+
+    @property
+    def granted_permissions(self):
+        return [p for p in GRANTABLE_PERMISSIONS if self.has_grant(p)]
+
+    @property
+    def can_manage_all_departments(self):
+        """By role; "see all departments" given as a permission is view-only."""
+        return self.is_admin or self.is_ceo or self.is_hr
+
+    @property
+    def sees_all_by_role(self):
+        return self.can_manage_all_departments or self.is_view_only_manager
+
     @property
     def can_see_all_departments(self):
-        return (
-            self.role
-            in (
-                self.Role.ADMIN,
-                self.Role.CEO,
-                self.Role.CTO,
-                self.Role.HR,
-            )
-            or (
-                self.custom_role_id
-                and self.custom_role.can_see_all_departments
-            )
-        )
+        return self.sees_all_by_role or self.has_grant("can_see_all_departments")
+
+    def manages_all(self, permission):
+        """Company-wide, where the can_* properties below are also true for
+        those who manage only certain departments."""
+        return self.can_manage_all_departments or self.has_grant(permission)
 
     @property
     def can_manage_employees(self):
         return (
-            self.can_see_all_departments
-            or self.is_team_lead
-            or (
-                self.custom_role_id
-                and self.custom_role.can_manage_employees
-            )
+            self.manages_all("can_manage_employees")
+            or self.is_department_manager
         )
 
     @property
@@ -240,32 +323,21 @@ class User(AbstractUser):
             self.is_finance
             or self.is_hr
             or self.is_admin
-            or (
-                self.custom_role_id
-                and self.custom_role.can_manage_payroll
-            )
+            or self.has_grant("can_manage_payroll")
         )
 
     @property
     def can_review_leaves_reports(self):
         return (
-            self.can_see_all_departments
-            or self.is_team_lead
-            or (
-                self.custom_role_id
-                and self.custom_role.can_review_leaves_reports
-            )
+            self.manages_all("can_review_leaves_reports")
+            or self.is_department_manager
         )
 
     @property
     def can_manage_tasks_all(self):
         return (
-            self.can_see_all_departments
-            or self.is_team_lead
-            or (
-                self.custom_role_id
-                and self.custom_role.can_manage_tasks_all
-            )
+            self.manages_all("can_manage_tasks_all")
+            or self.is_department_manager
         )
 
     def __str__(self):

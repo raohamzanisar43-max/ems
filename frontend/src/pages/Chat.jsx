@@ -15,7 +15,7 @@ function getConversationTitle(c, currentUser) {
 }
 
 export default function Chat() {
-  const { user } = useAuth();
+  const { user, isViewOnlyManager } = useAuth();
   const {
     items: conversations, page, count, hasNext, hasPrevious, loading, error, setError, goToPage, reload: reloadConversations,
   } = usePaginatedList("/api/chat/conversations/", "Couldn't load chat.");
@@ -27,6 +27,9 @@ export default function Chat() {
   const [taskList, setTaskList] = useState([]);
   const [newForm, setNewForm] = useState({ other_user_id: "", task_id: "" });
   const messagesEndRef = useRef(null);
+  // Operation managers can read every chat but only write in their own.
+  const canWrite =
+    !isViewOnlyManager || (active?.participant_ids || []).includes(user?.id);
 
   useEffect(() => {
     if (!showNew) return;
@@ -212,7 +215,7 @@ export default function Chat() {
                   ))}
                   <div ref={messagesEndRef} />
                 </div>
-                <form onSubmit={handleSend} className="border-t border-line p-3 flex gap-2">
+                {canWrite && <form onSubmit={handleSend} className="border-t border-line p-3 flex gap-2">
                   <input
                     className="flex-1 bg-panel2 border border-line rounded-lg px-3 py-2 text-sm text-ink outline-none focus:border-signal"
                     placeholder="Write a message…"
@@ -220,7 +223,7 @@ export default function Chat() {
                     onChange={(e) => setText(e.target.value)}
                   />
                   <Button type="submit"><i className="fa-solid fa-paper-plane"></i></Button>
-                </form>
+                </form>}
               </>
             )}
           </Card>

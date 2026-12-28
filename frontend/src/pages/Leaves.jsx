@@ -1,44 +1,106 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import api from "../api/client";
-import { useAuth } from "../context/useAuth";
 import { usePaginatedList } from "../hooks/usePaginatedList";
 import { PageHeader, Card, StatusPill, EmptyState, Loading, ErrorBanner, Button, Pagination, Avatar } from "../components/ui";
 
-const LEAVE_TYPES = ["SICK", "CASUAL", "ANNUAL", "UNPAID", "OTHER"];
+const LEAVE_TYPES = ["CASUAL", "SHORT", "SICK", "ANNUAL", "UNPAID", "OTHER"];
 
 const LEAVE_TYPE_ICONS = {
   SICK: "fa-solid fa-briefcase-medical",
   CASUAL: "fa-solid fa-umbrella-beach",
+  SHORT: "fa-solid fa-clock",
   ANNUAL: "fa-solid fa-plane-departure",
   UNPAID: "fa-solid fa-money-bill-transfer",
   OTHER: "fa-solid fa-ellipsis",
 };
 
+const EMPTY_FORM = {
+  leave_type: "CASUAL",
+  start_date: "",
+  end_date: "",
+  start_time: "",
+  end_time: "",
+  reason: "",
+};
+
+const INPUT_CLASS = "w-full bg-panel2 border border-line rounded-lg px-3 py-2 text-ink outline-none focus:border-signal";
+
+const OFFICE_START = "09:30";
+const OFFICE_END = "17:30";
+
+function todayStr() {
+  const d = new Date();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+}
+
+// "14:30:00" -> "2:30 PM"
+function formatTime(value) {
+  const [h, m] = value.split(":").map(Number);
+  return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+}
+
+function firstError(data) {
+  if (!data || typeof data !== "object") return null;
+  const value = data.detail || Object.values(data)[0];
+  return Array.isArray(value) ? value[0] : value;
+}
+
+function days(n) {
+  return `${n} ${n === 1 ? "day" : "days"}`;
+}
+
+function BalanceTile({ type, per, allowed, taken, remaining, taken_this_year: takenThisYear }) {
+  return (
+    <div className="rounded-xl border border-line bg-panel2 p-4">
+      <p className="text-xs font-semibold text-muted flex items-center gap-2">
+        <i className={LEAVE_TYPE_ICONS[type]}></i>
+        {type.charAt(0) + type.slice(1).toLowerCase()}, this {per}
+      </p>
+      <p className="mt-2 text-2xl font-extrabold text-ink">
+        {remaining} <span className="text-sm font-semibold text-muted">of {allowed} left</span>
+      </p>
+      <p className="text-xs text-muted mt-1">
+        {taken} taken{type === "CASUAL" && `, ${takenThisYear} this year`}
+      </p>
+    </div>
+  );
+}
+
 export default function Leaves() {
-  const { canSeeAllDepartments, isTeamLead } = useAuth();
+  const [balance, setBalance] = useState(null);
   const {
     items: leaves, page, count, hasNext, hasPrevious, loading, error, setError, goToPage, reload,
   } = usePaginatedList("/api/leaves/leaves/", "Couldn't load leave requests.");
   const [showForm, setShowForm] = useState(false);
   const [comment, setComment] = useState({});
-  const [form, setForm] = useState({
-    leave_type: "CASUAL",
-    start_date: "",
-    end_date: "",
-    reason: "",
-  });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const isShort = form.leave_type === "SHORT";
+  const isOneDay = isShort || form.leave_type === "CASUAL";
 
-  const canReview = canSeeAllDepartments || isTeamLead;
+  function loadBalance() {
+    api.get("/api/leaves/leaves/balance/")
+      .then(({ data }) => setBalance(data))
+      .catch(() => {});
+  }
+
+  useEffect(loadBalance, []);
 
   async function handleSubmit(e) {
     e.preventDefault();
     try {
-      await api.post("/api/leaves/leaves/", form);
+      await api.post("/api/leaves/leaves/", {
+        ...form,
+        end_date: isOneDay ? form.start_date : form.end_date,
+        start_time: isShort ? form.start_time : null,
+        end_time: isShort ? form.end_time : null,
+      });
+      setError("");
       setShowForm(false);
-      setForm({ leave_type: "CASUAL", start_date: "", end_date: "", reason: "" });
+      setForm(EMPTY_FORM);
       goToPage(1);
+      loadBalance();
     } catch (err) {
-      setError(err.response?.data?.detail || "Couldn't submit that leave request.");
+      setError(firstError(err.response?.data) || "Couldn't submit that leave request.");
     }
   }
 
@@ -49,8 +111,9 @@ export default function Leaves() {
         review_comment: comment[id] || "",
       });
       reload();
-    } catch {
-      setError("Couldn't submit that review.");
+    } catch (err) {
+      setError(err.response?.data?.detail || "Couldn't submit that review.");
+      reload();
     }
   }
 
@@ -70,6 +133,24 @@ export default function Leaves() {
 
       <ErrorBanner message={error} />
 
+      {balance && (
+        <Card className="p-5 mb-6">
+          <h3 className="font-display text-base font-bold text-ink mb-4">My leave balance</h3>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {balance.leaves.map((b) => (
+              <BalanceTile key={b.leave_type} type={b.leave_type} {...b} />
+            ))}
+            <BalanceTile
+              type="SHORT" per="month" allowed={balance.short_allowed}
+              taken={balance.short_allowed - balance.short_remaining} remaining={balance.short_remaining}
+            />
+          </div>
+          <p className="text-xs text-muted mt-4">
+            Days beyond these, and all other leave types, are unpaid. Saturdays and Sundays are not counted. Nothing carries over. A short leave is at least {balance.short_min_minutes} minutes; apply before it starts.
+          </p>
+        </Card>
+      )}
+
       {showForm && (
         <Card className="p-5 mb-6">
           <form onSubmit={handleSubmit} className="space-y-4">
@@ -83,25 +164,54 @@ export default function Leaves() {
                 >
                   {LEAVE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
                 </select>
+                {form.leave_type === "CASUAL" && (
+                  <p className="text-xs text-muted mt-1.5">One day at a time, once a month. For more days choose ANNUAL.</p>
+                )}
+                {form.leave_type === "ANNUAL" && balance && (
+                  <p className="text-xs text-muted mt-1.5">Up to {balance.annual_max_days} days together. Saturdays and Sundays are not counted.</p>
+                )}
+                {["UNPAID", "OTHER"].includes(form.leave_type) && (
+                  <p className="text-xs text-amber mt-1.5">This type is unpaid.</p>
+                )}
               </div>
               <div>
-                <label className="block text-xs text-muted mb-1.5">Start date</label>
+                <label className="block text-xs text-muted mb-1.5">{isOneDay ? "Date" : "Start date"}</label>
                 <input
-                  type="date" required
+                  type="date" required min={isShort ? todayStr() : undefined}
                   className="w-full bg-panel2 border border-line rounded-lg px-3 py-2 text-ink outline-none focus:border-signal"
                   value={form.start_date}
                   onChange={(e) => setForm({ ...form, start_date: e.target.value })}
                 />
               </div>
-              <div>
-                <label className="block text-xs text-muted mb-1.5">End date</label>
-                <input
-                  type="date" required
-                  className="w-full bg-panel2 border border-line rounded-lg px-3 py-2 text-ink outline-none focus:border-signal"
-                  value={form.end_date}
-                  onChange={(e) => setForm({ ...form, end_date: e.target.value })}
-                />
-              </div>
+              {isShort ? (
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block text-xs text-muted">
+                    From
+                    <input
+                      type="time" required min={OFFICE_START} max={OFFICE_END} className={`${INPUT_CLASS} mt-1.5`}
+                      value={form.start_time}
+                      onChange={(e) => setForm({ ...form, start_time: e.target.value })}
+                    />
+                  </label>
+                  <label className="block text-xs text-muted">
+                    To
+                    <input
+                      type="time" required min={OFFICE_START} max={OFFICE_END} className={`${INPUT_CLASS} mt-1.5`}
+                      value={form.end_time}
+                      onChange={(e) => setForm({ ...form, end_time: e.target.value })}
+                    />
+                  </label>
+                </div>
+              ) : !isOneDay && (
+                <div>
+                  <label className="block text-xs text-muted mb-1.5">End date</label>
+                  <input
+                    type="date" required className={INPUT_CLASS}
+                    value={form.end_date}
+                    onChange={(e) => setForm({ ...form, end_date: e.target.value })}
+                  />
+                </div>
+              )}
             </div>
             <div>
               <label className="block text-xs text-muted mb-1.5">Reason</label>
@@ -137,7 +247,28 @@ export default function Leaves() {
                         {l.leave_type}
                       </span>
                     </p>
-                    <p className="text-xs text-muted font-mono mt-0.5">{l.start_date} → {l.end_date}</p>
+                    <p className="text-xs text-muted font-mono mt-0.5">
+                      {l.leave_type === "SHORT" && l.start_time && l.end_time
+                        ? `${l.start_date}, ${formatTime(l.start_time)} → ${formatTime(l.end_time)}`
+                        : `${l.start_date} → ${l.end_date}`}
+                    </p>
+                    {l.status !== "REJECTED" && l.leave_type !== "SHORT" && (
+                      <p className="text-xs mt-1">
+                        <span className="text-mint font-medium">{days(l.paid_days)} paid</span>
+                        <span className="text-muted"> · </span>
+                        <span className={l.unpaid_days > 0 ? "text-amber font-medium" : "text-muted"}>{days(l.unpaid_days)} unpaid</span>
+                      </p>
+                    )}
+                    {l.can_review && l.balance && (
+                      <p className="text-xs text-muted mt-1">
+                        {l.leave_type.toLowerCase()} leave that {l.balance.per}: {l.balance.taken} taken, {l.balance.remaining} of {l.balance.allowed} left
+                      </p>
+                    )}
+                    {l.reviewed_by_username && (
+                      <p className="text-xs text-muted mt-1">
+                        {l.status === "APPROVED" ? "Approved" : "Rejected"} by {l.reviewed_by_username}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <StatusPill status={l.status} />
@@ -151,7 +282,7 @@ export default function Leaves() {
                 </div>
               )}
 
-              {canReview && l.status === "PENDING" && (
+              {l.can_review && (
                 <div className="flex gap-2 mt-2 flex-wrap">
                   <input
                     placeholder="Add a review note (optional)"

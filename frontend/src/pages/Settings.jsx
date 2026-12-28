@@ -125,6 +125,7 @@ function TextInput({
   onChange,
   type = "text",
   placeholder,
+  autoComplete,
 }) {
   return (
     <div>
@@ -137,6 +138,7 @@ function TextInput({
         value={value ?? ""}
         onChange={onChange}
         placeholder={placeholder}
+        autoComplete={autoComplete}
         className="w-full bg-panel2 border border-line rounded-lg px-3 py-2 text-sm text-ink outline-none focus:border-signal transition"
       />
     </div>
@@ -985,6 +987,228 @@ function ChangePasswordCard() {
 }
 
 
+function OfficeNetworkCard() {
+  const [form, setForm] = useState(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+
+  useEffect(() => {
+    api.get("/api/auth/company-profile/")
+      .then(({ data }) => setForm(data))
+      .catch(() => setError("Couldn't load the office network settings."));
+  }, []);
+
+  const ips = (form?.allowed_wifi_ips || "").split(/[,\s]+/).filter(Boolean);
+
+  async function save(e) {
+    e.preventDefault();
+    setSaving(true);
+    setError("");
+    setSuccess("");
+    try {
+      const { data } = await api.patch("/api/auth/company-profile/", {
+        wifi_restriction_enabled: form.wifi_restriction_enabled,
+        allowed_wifi_ips: form.allowed_wifi_ips,
+      });
+      setForm(data);
+      setSuccess(
+        data.wifi_restriction_enabled
+          ? "Saved. Check in and check out now only work on the office internet."
+          : "Saved. Check in and check out work from any internet."
+      );
+    } catch (err) {
+      const d = err.response?.data;
+      setError([d?.allowed_wifi_ips, d?.detail].flat().find(Boolean) || "Couldn't save the office network.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <Card className="p-6">
+      <SectionHeader icon="fa-solid fa-wifi" title="Office network" />
+      <ErrorBanner message={error} />
+      <SuccessBanner message={success} />
+
+      {form && (
+        <form onSubmit={save} className="space-y-4">
+          <label className="flex items-start gap-3 cursor-pointer">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={form.wifi_restriction_enabled}
+              onChange={(e) => setForm({ ...form, wifi_restriction_enabled: e.target.checked })}
+            />
+            <span>
+              <span className="block text-sm font-semibold text-ink">
+                Check in and check out only on the office internet
+              </span>
+              <span className="block text-xs text-muted mt-0.5">
+                Everything else in EMS keeps working from any internet.
+              </span>
+            </span>
+          </label>
+
+          <TextInput
+            label="Office IP addresses, separated by commas"
+            value={form.allowed_wifi_ips}
+            onChange={(e) => setForm({ ...form, allowed_wifi_ips: e.target.value })}
+            placeholder="203.0.113.10"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-muted">
+              Your current IP is <span className="font-mono text-ink">{form.your_ip}</span>.
+              {!ips.includes(form.your_ip) && (
+                <button
+                  type="button"
+                  className="ml-2 font-semibold text-signal hover:underline"
+                  onClick={() => setForm({ ...form, allowed_wifi_ips: [...ips, form.your_ip].join(", ") })}
+                >
+                  I'm in the office, add it
+                </button>
+              )}
+            </p>
+            <Button type="submit" disabled={saving}>
+              {saving ? "Saving..." : "Save"}
+            </Button>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
+
+const WHATSAPP_TEMPLATE_TEXT =
+  "EMS attendance alert: {{1}}. Total employees: {{2}}. Names: {{3}}. Please check EMS for details.";
+const WHATSAPP_EMPLOYEE_TEMPLATE_TEXT =
+  "Hi {{1}}, you checked in at {{2}} today but have not checked out in EMS yet. Please check out before you leave.";
+
+/* HR/Admin: WhatsApp for the HR alerts and the employees' check-out reminders. */
+function WhatsAppCard() {
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState("");
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+
+  function load({ data }) {
+    setForm({ ...data, access_token: "" });
+  }
+
+  useEffect(() => {
+    api.get("/api/notifications/whatsapp-settings/")
+      .then(load)
+      .catch(() => setError("Couldn't load the WhatsApp settings."));
+  }, []);
+
+  const field = (name) => ({
+    value: form[name],
+    onChange: (e) => setForm({ ...form, [name]: e.target.value }),
+  });
+
+  async function run(action, work, fallback) {
+    setBusy(action);
+    setError("");
+    setSuccess("");
+    try {
+      await work();
+    } catch (err) {
+      setError(Object.values(err.response?.data || {}).flat().find((m) => typeof m === "string") || fallback);
+    } finally {
+      setBusy("");
+    }
+  }
+
+  function save(e) {
+    e.preventDefault();
+    run("save", async () => {
+      const { phone_number_id, access_token, template_name, employee_template_name, template_language, hr_numbers } = form;
+      load(await api.patch("/api/notifications/whatsapp-settings/", {
+        phone_number_id: phone_number_id.trim(), access_token: access_token.trim(),
+        template_name: template_name.trim(), employee_template_name: employee_template_name.trim(),
+        template_language: template_language.trim(), hr_numbers,
+      }));
+      setSuccess("Saved. Send a test message to check that it works.");
+    }, "Couldn't save the WhatsApp settings.");
+  }
+
+  function sendTest() {
+    run("test", async () => {
+      const { data } = await api.post("/api/notifications/whatsapp-settings/test/");
+      const sent = data.results.filter((r) => !r.error).map((r) => `${r.message} to ${r.number}`);
+      const failed = data.results.filter((r) => r.error);
+      if (sent.length) setSuccess(`WhatsApp accepted: ${sent.join(", ")}. The messages should arrive shortly.`);
+      if (failed.length) setError(failed.map((r) => `${r.message} to ${r.number}: ${r.error}`).join(" "));
+    }, "Couldn't send the test message.");
+  }
+
+  return (
+    <Card className="p-6">
+      <SectionHeader icon="fa-brands fa-whatsapp" title="WhatsApp messages" />
+      <ErrorBanner message={error} />
+      <SuccessBanner message={success} />
+
+      {form && (
+        <form onSubmit={save} className="space-y-4">
+          <p className="text-sm text-muted">
+            <span className={`font-semibold ${form.ready ? "text-mint" : "text-amber"}`}>
+              {form.ready ? "Details saved." : "Not set up yet, so nothing is sent on WhatsApp."}
+            </span>{" "}
+            HR gets the names of people who have not checked in at 11:00 AM, and of those who have
+            not checked out every 15 minutes from 5:45 to 8:00 PM. Employees get a reminder on the
+            contact number in their account at 5:30 PM, then every 15 minutes until they check out.
+          </p>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <TextInput label="HR WhatsApp numbers, separated by commas" placeholder="0300 1234567" {...field("hr_numbers")} />
+            <TextInput label="Phone number ID (from Meta)" placeholder="Digits only" {...field("phone_number_id")} />
+            <TextInput
+              label="Access token (from Meta)"
+              type="password"
+              autoComplete="new-password"
+              placeholder={form.has_token ? "Saved. Leave blank to keep it" : "Paste the permanent token"}
+              {...field("access_token")}
+            />
+            <TextInput label="Template language" {...field("template_language")} />
+            <TextInput label="Template for HR" {...field("template_name")} />
+            <TextInput label="Template for employees" {...field("employee_template_name")} />
+          </div>
+
+          <details className="text-sm text-muted">
+            <summary className="cursor-pointer font-semibold text-signal">Where do I get these?</summary>
+            <ol className="list-decimal pl-5 mt-2 space-y-1.5">
+              <li>At developers.facebook.com create a business app and add WhatsApp to it.</li>
+              <li>Add the company's WhatsApp number. Its Phone number ID is on the app's WhatsApp API Setup page.</li>
+              <li>In Meta Business Settings, under System users, create a token that does not expire, with the whatsapp_business_messaging permission.</li>
+              <li>
+                In WhatsApp Manager create these two Utility templates in English, and wait for Meta to approve them:
+                {[["ems_attendance_alert", WHATSAPP_TEMPLATE_TEXT], ["ems_checkout_reminder", WHATSAPP_EMPLOYEE_TEMPLATE_TEXT]].map(([name, text]) => (
+                  <span key={name} className="block mt-1.5 font-mono text-xs text-ink bg-panel2 border border-line rounded-lg px-3 py-2 break-words">
+                    <span className="block font-bold mb-1">{name}</span>
+                    {text}
+                  </span>
+                ))}
+              </li>
+            </ol>
+          </details>
+
+          <div className="flex flex-wrap justify-end gap-3">
+            <Button type="button" variant="ghost" onClick={sendTest} disabled={Boolean(busy) || !form.ready}>
+              {busy === "test" ? "Sending..." : "Send test message"}
+            </Button>
+            <Button type="submit" disabled={Boolean(busy)}>
+              {busy === "save" ? "Saving..." : "Save"}
+            </Button>
+          </div>
+        </form>
+      )}
+    </Card>
+  );
+}
+
+
 function AdministrationSection() {
   const {
     isHR,
@@ -996,6 +1220,9 @@ function AdministrationSection() {
   }
 
   return (
+    <>
+    <OfficeNetworkCard />
+    <WhatsAppCard />
     <Card className="p-6">
       <SectionHeader
         icon="fa-solid fa-building-shield"
@@ -1056,6 +1283,7 @@ function AdministrationSection() {
         </div>
       </div>
     </Card>
+    </>
   );
 }
 

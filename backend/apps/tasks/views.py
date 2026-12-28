@@ -13,25 +13,25 @@ class TaskViewSet(DepartmentScopedQuerysetMixin, viewsets.ModelViewSet):
     permission_classes = [permissions.IsAuthenticated, CanManageTask]
     department_field = "department_id"
     owner_field = "assigned_to_id"
+    all_permission = "can_manage_tasks_all"
 
     def _assert_assignee_in_own_department(self, user, assigned_to_id):
         from apps.users.models import User
-        if assigned_to_id is None:
-            return
         assignee = User.objects.filter(id=assigned_to_id).first()
-        if assignee is None or assignee.department_id != user.department_id:
-            raise ValidationError({"assigned_to_id": "You can only assign tasks within your own department."})
+        if assignee is None or not (assignee.id == user.id or user.manages_department(assignee.department_id)):
+            raise ValidationError({"assigned_to_id": "You can only assign tasks within the departments you manage."})
+        return assignee
 
     def perform_create(self, serializer):
         user = self.request.user
         extra = {"created_by_id": user.id, "created_by_username": user.username}
-        if user.can_see_all_departments:
+        if user.manages_all("can_manage_tasks_all"):
             serializer.save(**extra)
-        elif user.is_team_lead:
-            # A team lead can assign within their own department only —
-            # force the department regardless of what was submitted.
-            self._assert_assignee_in_own_department(user, serializer.validated_data.get("assigned_to_id"))
-            serializer.save(department_id=user.department_id, **extra)
+        elif user.is_department_manager:
+            # Team leads, the CTO and business heads can assign within the
+            # departments they manage only — force the department regardless of what was submitted.
+            assignee = self._assert_assignee_in_own_department(user, serializer.validated_data.get("assigned_to_id"))
+            serializer.save(department_id=assignee.department_id, **extra)
         else:
             # Employees without task-management rights can only ever create a
             # task assigned to themselves — override whatever was submitted.
@@ -57,13 +57,15 @@ class TaskViewSet(DepartmentScopedQuerysetMixin, viewsets.ModelViewSet):
         if instance.status == Task.Status.COMPLETED and new_status != Task.Status.COMPLETED:
             extra["completed_at"] = None
 
-        if user.can_see_all_departments:
+        if user.manages_all("can_manage_tasks_all"):
             pass  # unrestricted
-        elif user.is_team_lead:
+        elif user.is_department_manager:
             # Same own-department-only rule applies on update/reassignment.
             new_assigned_to_id = serializer.validated_data.get("assigned_to_id", instance.assigned_to_id)
-            self._assert_assignee_in_own_department(user, new_assigned_to_id)
-            extra["department_id"] = instance.department_id
+            assignee = self._assert_assignee_in_own_department(user, new_assigned_to_id)
+            # A reassigned task moves to the new assignee's department.
+            reassigned = assignee.id != instance.assigned_to_id
+            extra["department_id"] = assignee.department_id if reassigned else instance.department_id
         else:
             # An employee can change status/progress on their own task, but
             # can't reassign it to someone else.

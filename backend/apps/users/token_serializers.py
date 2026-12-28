@@ -15,4 +15,5 @@ class CustomTokenObtainPairSerializer(TokenObtainPairSerializer):
         token["can_manage_payroll"] = user.can_manage_payroll
         token["can_review_leaves_reports"] = user.can_review_leaves_reports
         token["can_manage_tasks_all"] = user.can_manage_tasks_all
+        token["granted_permissions"] = user.granted_permissions
         return token

@@ -2,9 +2,17 @@ import { useEffect, useState } from "react";
 import api from "../api/client";
 import { useAuth } from "../context/useAuth";
 import { usePaginatedList } from "../hooks/usePaginatedList";
+import { ROLES, roleLabel } from "../constants/access";
 import { PageHeader, Card, EmptyState, Loading, ErrorBanner, SuccessBanner, Button, Pagination, Avatar } from "../components/ui";
 
-const ALL_ROLES = ["EMPLOYEE", "TEAM_LEAD", "FINANCE", "HR", "CEO", "CTO"];
+// Fixed reporting lines and department; the API enforces the same (User.REPORTS_TO).
+const REPORTS_TO = {
+  INFORMATION_SECURITY: "OPERATION_MANAGER",
+  PROJECT_MANAGER: "OPERATION_MANAGER",
+  OPERATION_MANAGER: "COO",
+};
+const DEVELOPMENT_ROLES = ["INFORMATION_SECURITY", "PROJECT_MANAGER"];
+const MANAGER_TITLES = { OPERATION_MANAGER: "Operation Manager", COO: "COO" };
 
 const EMPLOYEE_TYPES = [
   { value: "FULL_TIME", label: "Full Time" },
@@ -36,8 +44,13 @@ function stripPhoneCountryCode(value) {
 const ROLE_BADGE_CLASSES = {
   ADMIN: "bg-purple/15 text-purple border-purple/30",
   CEO: "bg-purple/15 text-purple border-purple/30",
+  COO: "bg-purple/15 text-purple border-purple/30",
   CTO: "bg-purple/15 text-purple border-purple/30",
   HR: "bg-signal/15 text-signal border-signal/30",
+  OPERATION_MANAGER: "bg-signal/15 text-signal border-signal/30",
+  BUSINESS_HEAD: "bg-mint/15 text-mint border-mint/30",
+  INFORMATION_SECURITY: "bg-purple/15 text-purple border-purple/30",
+  PROJECT_MANAGER: "bg-amber/15 text-amber border-amber/30",
   FINANCE: "bg-amber/15 text-amber border-amber/30",
   TEAM_LEAD: "bg-mint/15 text-mint border-mint/30",
   EMPLOYEE: "bg-panel2 text-muted border-line",
@@ -46,16 +59,16 @@ const ROLE_BADGE_CLASSES = {
 function RoleBadge({ role }) {
   return (
     <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-medium border whitespace-nowrap ${ROLE_BADGE_CLASSES[role] || ROLE_BADGE_CLASSES.EMPLOYEE}`}>
-      {role?.replace("_", " ")}
+      {roleLabel(role)}
     </span>
   );
 }
 
 export default function Employees() {
-  const { isAdmin, isHR, canSeeAllDepartments, user } = useAuth();
-  // Only HR/Admin can create employee accounts.
-  const canCreateEmployees = isAdmin || isHR;
-  const ROLES = ALL_ROLES;
+  const { isAdmin, isHR, isCEO, canManageAllDepartments, canEditAllEmployees: canEditEmployees, user } = useAuth();
+  // Only HR/Admin decide roles; others given "manage employees" can add plain employees.
+  const canSetRoles = isAdmin || isHR;
+  const canCreateEmployees = canSetRoles || (canEditEmployees && !isCEO);
   const {
     items: employees, page, count, hasNext, hasPrevious, loading, error, setError, goToPage,
   } = usePaginatedList("/api/auth/employees/", "Couldn't load employees.");
@@ -83,6 +96,23 @@ export default function Employees() {
   const [form, setForm] = useState(emptyForm);
   const [customRoles, setCustomRoles] = useState([]);
   const [editingId, setEditingId] = useState(null);
+  const managersFor = (role) => (
+    REPORTS_TO[role] ? managers.filter((m) => m.role === REPORTS_TO[role] && m.id !== editingId) : managers
+  );
+  const managerOptions = managersFor(form.role);
+  const managerTitle = MANAGER_TITLES[REPORTS_TO[form.role]];
+
+  function changeRole(role) {
+    const next = { ...form, role };
+    if (DEVELOPMENT_ROLES.includes(role)) {
+      next.department = departments.find((d) => d.code === "DEV")?.id || form.department;
+    }
+    const options = managersFor(role);
+    if (REPORTS_TO[role] && !options.some((m) => m.id === Number(form.reporting_manager))) {
+      next.reporting_manager = options[0]?.id || "";
+    }
+    setForm(next);
+  }
 
   async function loadDepartments() {
     try {
@@ -112,9 +142,12 @@ export default function Employees() {
   }
 
   useEffect(() => {
-    loadDepartments();
-    loadManagers();
-    loadCustomRoles();
+    // Only the create/edit form uses these, and only HR/Admin may read custom roles.
+    if (canEditEmployees) {
+      loadDepartments();
+      loadManagers();
+    }
+    if (canSetRoles) loadCustomRoles();
   }, []);
 
   function openCreateForm() {
@@ -167,6 +200,11 @@ export default function Employees() {
       custom_role: form.custom_role ? Number(form.custom_role) : null,
       date_of_birth: form.date_of_birth || null,
     };
+    if (!canSetRoles) {
+      // Only HR/Admin may change roles; the API rejects the whole save otherwise.
+      delete payload.role;
+      delete payload.custom_role;
+    }
     try {
       if (editingId) {
         delete payload.password;
@@ -186,7 +224,7 @@ export default function Employees() {
       goToPage(1);
     } catch (err) {
       const data = err.response?.data;
-      const msg = data?.detail || data?.password?.[0] || data?.username?.[0]
+      const msg = data?.detail || data?.password?.[0] || data?.username?.[0] || data?.role?.[0] || data?.email?.[0]
         || (editingId ? "Couldn't update that account." : "Couldn't create that account.");
       setError(msg);
     }
@@ -255,14 +293,14 @@ export default function Employees() {
             </div>
             <div>
               <label className="block text-xs text-muted mb-1.5">Role</label>
-              <select required className="w-full bg-panel2 border border-line rounded-lg px-3 py-2 text-ink outline-none focus:border-signal"
-                value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
-                {ROLES.map((r) => <option key={r} value={r}>{r.replace("_", " ")}</option>)}
+              <select required disabled={!canSetRoles} className="w-full bg-panel2 border border-line rounded-lg px-3 py-2 text-ink outline-none focus:border-signal disabled:opacity-60"
+                value={form.role} onChange={(e) => changeRole(e.target.value)}>
+                {ROLES.map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
               </select>
             </div>
             <div>
               <label className="block text-xs text-muted mb-1.5">Department</label>
-              <select required className="w-full bg-panel2 border border-line rounded-lg px-3 py-2 text-ink outline-none focus:border-signal"
+              <select required disabled={DEVELOPMENT_ROLES.includes(form.role)} className="w-full bg-panel2 border border-line rounded-lg px-3 py-2 text-ink outline-none focus:border-signal disabled:opacity-60"
                 value={form.department} onChange={(e) => setForm({ ...form, department: e.target.value })}>
                 <option value="" disabled>Select a department</option>
                 {departments.map((d) => (
@@ -305,10 +343,17 @@ export default function Employees() {
               <select required className="w-full bg-panel2 border border-line rounded-lg px-3 py-2 text-ink outline-none focus:border-signal"
                 value={form.reporting_manager} onChange={(e) => setForm({ ...form, reporting_manager: e.target.value })}>
                 <option value="" disabled>Select a reporting manager</option>
-                {managers.map((m) => (
+                {managerOptions.map((m) => (
                   <option key={m.id} value={m.id}>{`${m.first_name} ${m.last_name}`.trim() || m.username}</option>
                 ))}
               </select>
+              {managerTitle && (
+                <p className={`text-xs mt-1.5 ${managerOptions.length ? "text-muted" : "text-amber"}`}>
+                  {managerOptions.length
+                    ? `This role reports to the ${managerTitle}.`
+                    : `Add the ${managerTitle}'s account first.`}
+                </p>
+              )}
             </div>
             <div>
               <label className="block text-xs text-muted mb-1.5">Employee type</label>
@@ -356,7 +401,7 @@ export default function Employees() {
                 <th className="px-5 py-3 font-medium">Role</th>
                 <th className="px-5 py-3 font-medium">Custom role</th>
                 <th className="px-5 py-3 font-medium">Department</th>
-                {canSeeAllDepartments && <th className="px-5 py-3 font-medium"></th>}
+                {canEditEmployees && <th className="px-5 py-3 font-medium"></th>}
               </tr>
             </thead>
             <tbody>
@@ -373,7 +418,7 @@ export default function Employees() {
                   <td className="px-5 py-3"><RoleBadge role={emp.role} /></td>
                   <td className="px-5 py-3 text-muted">{emp.custom_role_name || "—"}</td>
                   <td className="px-5 py-3 text-muted">{emp.department_name || "—"}</td>
-                  {canSeeAllDepartments && (
+                  {canEditEmployees && (
                     <td className="px-5 py-3 text-right">
                       <div className="inline-flex items-center gap-1">
                         <button
@@ -383,7 +428,7 @@ export default function Employees() {
                         >
                           <i className="fa-solid fa-pen text-xs"></i>
                         </button>
-                        {emp.id !== user?.id && (
+                        {canManageAllDepartments && emp.id !== user?.id && (
                           <button
                             onClick={() => handleDelete(emp)}
                             title="Delete employee"

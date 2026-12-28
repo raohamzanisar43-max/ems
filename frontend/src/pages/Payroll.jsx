@@ -11,8 +11,7 @@ function fmtMoney(n) {
 }
 
 export default function Payroll() {
-  const { isFinance, isHR, isAdmin } = useAuth();
-  const canManage = isFinance || isHR || isAdmin;
+  const { canManagePayroll: canManage } = useAuth();
   const endpoint = canManage ? "/api/payroll/payslips/" : "/api/payroll/payslips/my_payslips/";
   const {
     items: payslips, page, count, hasNext, hasPrevious, loading, error, setError, goToPage,
@@ -32,8 +31,8 @@ export default function Payroll() {
 
   useEffect(() => {
     if (canManage && showForm) {
-      api.get("/api/auth/employees/", { params: { page_size: 500 } })
-        .then(({ data }) => setEmployees(data.results || data))
+      api.get("/api/auth/employees/directory/", { params: { for: "payroll" } })
+        .then(({ data }) => setEmployees(data))
         .catch(() => {});
     }
   }, [canManage, showForm]);

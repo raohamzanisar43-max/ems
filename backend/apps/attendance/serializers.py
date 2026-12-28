@@ -6,7 +6,7 @@ class AttendanceSerializer(serializers.ModelSerializer):
     department_name = serializers.SerializerMethodField()
     employee_display_name = serializers.SerializerMethodField()
     hours_worked = serializers.SerializerMethodField()
-    status_display = serializers.CharField(source="get_status_display", read_only=True)
+    status_display = serializers.CharField(source="status_label", read_only=True)
     location_display = serializers.CharField(source="get_location_display", read_only=True)
 
     class Meta:
