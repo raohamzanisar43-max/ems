@@ -145,9 +145,9 @@ class PaidLeaveTests(LeaveTestCase):
         # None of those used up the month's paid casual day.
         self.assertEqual(self.split(self.leave(self.ali)), (1, 0))
 
-    def test_ten_annual_and_twelve_sick_days_a_year(self):
+    def test_yearly_allowances(self):
         # All but one paid day: 12 to 22 Jan is 9 working days, 12 to 26 Jan is 11.
-        for leave_type, end, days in (("ANNUAL", "2026-01-22", 9), ("SICK", "2026-01-26", 11)):
+        for leave_type, end, days in (("ANNUAL", "2026-01-22", 9), ("STUDY", "2026-01-22", 9), ("SICK", "2026-01-26", 11)):
             with self.subTest(leave_type=leave_type):
                 self.assertEqual(self.split(self.leave(
                     self.ali, "2026-01-12", end, "APPROVED", leave_type)), (days, 0))
@@ -227,7 +227,8 @@ class PaidLeaveTests(LeaveTestCase):
                         for row in self.client.get(f"{URL}balance/").data["leaves"]}
 
             self.assertEqual(balance(), {
-                "CASUAL": ("month", 1, 0, 1), "ANNUAL": ("year", 10, 0, 10), "SICK": ("year", 12, 0, 12)})
+                "CASUAL": ("month", 1, 0, 1), "ANNUAL": ("year", 10, 0, 10), "SICK": ("year", 12, 0, 12),
+                "STUDY": ("year", 10, 0, 10)})
             self.leave(self.ali, "2026-01-12", "2026-01-14", status="APPROVED")
             self.leave(self.ali, "2026-03-02", "2026-03-03", status="APPROVED", leave_type="SICK")
             self.leave(self.ali, "2026-04-06", leave_type="SICK")
@@ -235,7 +236,8 @@ class PaidLeaveTests(LeaveTestCase):
             self.leave(self.sara, status="APPROVED", leave_type="ANNUAL")
             # Only their own, approved, and of this month or year.
             self.assertEqual(balance(), {
-                "CASUAL": ("month", 1, 3, 0), "ANNUAL": ("year", 10, 0, 10), "SICK": ("year", 12, 2, 10)})
+                "CASUAL": ("month", 1, 3, 0), "ANNUAL": ("year", 10, 0, 10), "SICK": ("year", 12, 2, 10),
+                "STUDY": ("year", 10, 0, 10)})
             data = self.client.get(f"{URL}balance/").data
             self.assertEqual((data["short_allowed"], data["short_remaining"]), (3, 3))
 

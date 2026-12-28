@@ -1,18 +1,10 @@
 import { useEffect, useState } from "react";
 import api from "../api/client";
 import { usePaginatedList } from "../hooks/usePaginatedList";
+import LeaveBalance, { LEAVE_TYPE_ICONS } from "../components/LeaveBalance";
 import { PageHeader, Card, StatusPill, EmptyState, Loading, ErrorBanner, Button, Pagination, Avatar } from "../components/ui";
 
-const LEAVE_TYPES = ["CASUAL", "SHORT", "SICK", "ANNUAL", "UNPAID", "OTHER"];
-
-const LEAVE_TYPE_ICONS = {
-  SICK: "fa-solid fa-briefcase-medical",
-  CASUAL: "fa-solid fa-umbrella-beach",
-  SHORT: "fa-solid fa-clock",
-  ANNUAL: "fa-solid fa-plane-departure",
-  UNPAID: "fa-solid fa-money-bill-transfer",
-  OTHER: "fa-solid fa-ellipsis",
-};
+const LEAVE_TYPES = ["CASUAL", "SHORT", "SICK", "ANNUAL", "STUDY", "UNPAID", "OTHER"];
 
 const EMPTY_FORM = {
   leave_type: "CASUAL",
@@ -47,23 +39,6 @@ function firstError(data) {
 
 function days(n) {
   return `${n} ${n === 1 ? "day" : "days"}`;
-}
-
-function BalanceTile({ type, per, allowed, taken, remaining, taken_this_year: takenThisYear }) {
-  return (
-    <div className="rounded-xl border border-line bg-panel2 p-4">
-      <p className="text-xs font-semibold text-muted flex items-center gap-2">
-        <i className={LEAVE_TYPE_ICONS[type]}></i>
-        {type.charAt(0) + type.slice(1).toLowerCase()}, this {per}
-      </p>
-      <p className="mt-2 text-2xl font-extrabold text-ink">
-        {remaining} <span className="text-sm font-semibold text-muted">of {allowed} left</span>
-      </p>
-      <p className="text-xs text-muted mt-1">
-        {taken} taken{type === "CASUAL" && `, ${takenThisYear} this year`}
-      </p>
-    </div>
-  );
 }
 
 export default function Leaves() {
@@ -134,21 +109,11 @@ export default function Leaves() {
       <ErrorBanner message={error} />
 
       {balance && (
-        <Card className="p-5 mb-6">
-          <h3 className="font-display text-base font-bold text-ink mb-4">My leave balance</h3>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            {balance.leaves.map((b) => (
-              <BalanceTile key={b.leave_type} type={b.leave_type} {...b} />
-            ))}
-            <BalanceTile
-              type="SHORT" per="month" allowed={balance.short_allowed}
-              taken={balance.short_allowed - balance.short_remaining} remaining={balance.short_remaining}
-            />
-          </div>
+        <LeaveBalance balance={balance}>
           <p className="text-xs text-muted mt-4">
             Days beyond these, and all other leave types, are unpaid. Saturdays and Sundays are not counted. Nothing carries over. A short leave is at least {balance.short_min_minutes} minutes; apply before it starts.
           </p>
-        </Card>
+        </LeaveBalance>
       )}
 
       {showForm && (

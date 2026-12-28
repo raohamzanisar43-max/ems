@@ -1,5 +1,5 @@
-"""Paid leave allowances: 1 casual day per calendar month, 10 annual and 12 sick
-days per calendar year (ALLOWANCES). Unused days do not carry over. Days beyond
+"""Paid leave allowances: 1 casual day per calendar month, 10 annual, 12 sick and
+10 study days per calendar year (ALLOWANCES). Unused days do not carry over. Days beyond
 the allowance, and every other type of full-day leave, are unpaid.
 
 Casual leave is taken one day at a time, once a month.
@@ -27,6 +27,7 @@ ALLOWANCES = {
     LeaveType.CASUAL: (1, "month"),
     LeaveType.ANNUAL: (10, "year"),
     LeaveType.SICK: (12, "year"),
+    LeaveType.STUDY: (10, "year"),
 }
 # Working days in one annual leave request.
 ANNUAL_MAX_DAYS = 10

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import api from "../api/client";
 import { useAuth } from "../context/useAuth";
 import { usePaginatedList } from "../hooks/usePaginatedList";
+import LeaveBalance from "../components/LeaveBalance";
 import { PageHeader, Card, StatusPill, EmptyState, Loading, ErrorBanner, Button, Avatar, Pagination } from "../components/ui";
 
 const ATTENDANCE_STYLES = `
@@ -283,22 +285,44 @@ function MyAttendancePanel({ user }) {
   const [viewYear, setViewYear] = useState(() => new Date().getFullYear());
   const [viewMonth, setViewMonth] = useState(() => new Date().getMonth() + 1);
   const [reportFilter, setReportFilter] = useState("last10");
+  const [todayRow, setTodayRow] = useState(null);
+  const [balance, setBalance] = useState(null);
+  const latestLoad = useRef(0);
+  const today = todayStr();
+  const monthParams = {
+    employee_id: user?.id,
+    date_from: isoDate(viewYear, viewMonth, 1),
+    date_to: isoDate(viewYear, viewMonth, new Date(viewYear, viewMonth, 0).getDate()),
+    missing: "include",
+  };
 
   async function load() {
+    const thisLoad = ++latestLoad.current;
     setLoading(true);
     try {
-      const list = await fetchAllPages("/api/attendance/attendance/", { page_size: 200 });
-      setRows(list.filter((r) => r && r.employee_id === user?.id));
+      const [list, now] = await Promise.all([
+        fetchAllPages("/api/attendance/attendance/", monthParams),
+        fetchAllPages("/api/attendance/attendance/", { employee_id: user?.id, date_from: today, date_to: today }),
+      ]);
+      if (thisLoad !== latestLoad.current) return;
+      setRows(list);
+      setTodayRow(now[0] || null);
     } catch {
-      setError("Couldn't load your attendance.");
+      if (thisLoad === latestLoad.current) setError("Couldn't load your attendance.");
     } finally {
-      setLoading(false);
+      if (thisLoad === latestLoad.current) setLoading(false);
     }
   }
 
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, viewYear, viewMonth]);
+
+  useEffect(() => {
+    api.get("/api/leaves/leaves/balance/")
+      .then(({ data }) => setBalance(data))
+      .catch(() => {});
   }, [user?.id]);
 
   const monthPrefix = `${viewYear}-${pad2(viewMonth)}`;
@@ -313,8 +337,6 @@ function MyAttendancePanel({ user }) {
     return map;
   }, [monthRows]);
 
-  const today = todayStr();
-  const todayRow = rows.find((r) => r.date === today) || null;
   const isCheckedIn = Boolean(todayRow?.check_in);
   const isCheckedOut = Boolean(todayRow?.check_out);
 
@@ -322,8 +344,9 @@ function MyAttendancePanel({ user }) {
     ["PRESENT", "LATE", "HALF_DAY"].includes(r.status) || (r.status === "SHORT_LEAVE" && r.check_in)
   )).length;
   const leaveCount = monthRows.filter((r) => r.status === "LEAVE").length;
-  // Approved leave does not lower the attendance rate.
-  const recordedCount = monthRows.length - leaveCount;
+  const absentCount = monthRows.filter((r) => r.status === "ABSENT").length;
+  // Approved leave, and today before checking in, do not lower the attendance rate.
+  const recordedCount = monthRows.filter((r) => !["LEAVE", "NOT_CHECKED_IN"].includes(r.status)).length;
   const monthlyRate = recordedCount > 0 ? Math.round((presentCount / recordedCount) * 100) : 0;
 
   const withHours = monthRows.filter((r) => r.check_in && r.check_out);
@@ -344,6 +367,7 @@ function MyAttendancePanel({ user }) {
     const out = [];
     for (let day = 1; day <= daysInMonth; day += 1) {
       const dateStr = isoDate(viewYear, viewMonth, day);
+      if (dateStr > today) break;
       const date = new Date(viewYear, viewMonth - 1, day);
       out.push({
         dateStr,
@@ -354,7 +378,7 @@ function MyAttendancePanel({ user }) {
       });
     }
     return out.reverse();
-  }, [viewYear, viewMonth, recordsByDate]);
+  }, [viewYear, viewMonth, recordsByDate, today]);
 
   const reportRows = reportFilter === "last10" ? dailyRows.slice(0, 10) : dailyRows;
 
@@ -400,7 +424,7 @@ function MyAttendancePanel({ user }) {
   async function downloadCsv() {
     try {
       const { data } = await api.get("/api/attendance/attendance/export_csv/", {
-        params: { year: viewYear, month: viewMonth },
+        params: monthParams,
         responseType: "blob",
       });
       const url = window.URL.createObjectURL(new Blob([data], { type: "text/csv" }));
@@ -455,12 +479,22 @@ function MyAttendancePanel({ user }) {
         <Loading />
       ) : (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 attendance-metrics">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 attendance-metrics">
             <StatTile icon="fa-solid fa-percent" label="Monthly Rate" value={`${monthlyRate}%`} />
             <StatTile icon="fa-solid fa-calendar-check" label="Total Present" value={presentCount} hint="Days" />
             <StatTile icon="fa-solid fa-calendar-xmark" label="Total Leaves" value={leaveCount} hint="Days" />
+            <StatTile icon="fa-solid fa-user-xmark" label="Total Absent" value={absentCount} hint="Days" />
             <StatTile icon="fa-solid fa-clock" label="Avg Work Hours" value={avgHoursLabel} hint="Hrs/Day" />
           </div>
+
+          {balance && (
+            <div className="mt-5">
+              <LeaveBalance
+                balance={balance}
+                action={<Link to="/leaves" className="text-xs font-semibold text-signal hover:underline">See my leaves</Link>}
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 xl:grid-cols-[332px_minmax(0,1fr)] gap-6 attendance-lower">
             <MiniCalendar
@@ -1309,12 +1343,19 @@ function ManagerAttendanceRoster({ onSelectEmployee }) {
 export default function Attendance() {
   const { user, canSeeOtherEmployees } = useAuth();
   const [selectedEmployee, setSelectedEmployee] = useState(null);
+  const [showMine, setShowMine] = useState(false);
 
   return (
     <div>
       <style>{ATTENDANCE_STYLES}</style>
       <PageHeader eyebrow="Presence" title="Attendance" icon="fa-solid fa-user-clock" />
-      {!canSeeOtherEmployees ? (
+      {canSeeOtherEmployees && !selectedEmployee && (
+        <div className="flex gap-2 mb-5">
+          <button onClick={() => setShowMine(false)} className={`attendance-filter ${showMine ? "" : "active"}`}>Everyone</button>
+          <button onClick={() => setShowMine(true)} className={`attendance-filter ${showMine ? "active" : ""}`}>My attendance</button>
+        </div>
+      )}
+      {!canSeeOtherEmployees || showMine ? (
         <MyAttendancePanel user={user} />
       ) : selectedEmployee ? (
         <EmployeeAttendanceDetail employee={selectedEmployee} onBack={() => setSelectedEmployee(null)} />

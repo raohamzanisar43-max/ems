@@ -607,6 +607,8 @@ class DateRangeTests(APITestCase):
             self.assertEqual({(name, day) for name, day, status in everyone if status == "NOT_CHECKED_IN"}, {
                 (name, 14) for name in ("ali", "sara", "omar", "starter", "hr", "lead")})
             self.assertEqual({name for name, *_ in listed(self.lead)}, {"ali", "omar", "lead"})
+            # An employee sees their own missed days, nobody else's.
+            self.assertEqual(listed(self.ali), {("ali", 13, "ABSENT"), ("ali", 14, "NOT_CHECKED_IN")})
             self.assertEqual({name for name, *_ in listed(department=self.dev.id)}, {"sara", "starter"})
             self.assertEqual({name for name, *_ in listed(search="OMA")}, {"omar"})
             self.assertEqual({name for name, *_ in listed(employee_id=omar.id)}, {"omar"})

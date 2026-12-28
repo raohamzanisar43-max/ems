@@ -7,6 +7,7 @@ class LeaveRequest(models.Model):
         CASUAL = "CASUAL", "Casual"
         SHORT = "SHORT", "Short"
         ANNUAL = "ANNUAL", "Annual"
+        STUDY = "STUDY", "Study"
         UNPAID = "UNPAID", "Unpaid"
         OTHER = "OTHER", "Other"
 

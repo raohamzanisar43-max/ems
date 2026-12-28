@@ -93,7 +93,7 @@ company-wide access is meant.
 Leaves go to the employee's line manager (their reporting manager, or the
 department's team leads if none is set) and to HR; either one can approve
 (`LeaveAccess` in `apps/leaves/views.py`). Everyone gets one paid day of
-casual leave per calendar month and 10 annual and 12 sick days per calendar
+casual leave per calendar month and 10 annual, 12 sick and 10 study days per calendar
 year, with no carry-over; further days and all other leave types are unpaid.
 Casual leave is one day at a time, once a month. Saturdays and Sundays never
 count, and one annual leave request can cover at most 10 working days. Short leave is separate: 3 a month, at least 30 minutes
