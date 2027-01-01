@@ -24,7 +24,7 @@ def can_see_all_work(user):
     people given "see all departments"."""
     return is_superadmin(user) or bool(
         user and user.is_authenticated
-        and (user.is_view_only_manager or user.has_grant("can_see_all_departments"))
+        and (user.is_operation_manager or user.has_grant("can_see_all_departments"))
     )
 
 

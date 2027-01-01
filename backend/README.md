@@ -51,7 +51,7 @@ lives, it's always `apps/<feature>/`.
 - **CTO** — sees + manages only the Development department (code `DEV`): employees, tasks, attendance, leaves, reports; own chats only. Employee accounts are read-only
 - **HR** — same visibility as CEO + creates employee accounts (emails username/password), can delete employees
 - **COO** — full access to everything, like Admin, including payroll, employee accounts, settings and manual attendance; only cannot delete Admin and CEO accounts. Operation managers report to the COO
-- **OPERATION_MANAGER** — sees every department's employees, tasks, attendance, leaves, reports, and chats, but view-only: can change only their own records, and has no payroll access. Reports to the COO. As the line manager of Information Security and Project Manager, approves their leaves and reviews their daily reports
+- **OPERATION_MANAGER** — sees every department's employees, tasks, attendance, leaves, reports, and chats, and assigns and manages everyone's tasks. Everything else is view-only: can change only their own records, and has no payroll access. Reports to the COO. As the line manager of Information Security and Project Manager, approves their leaves and reviews their daily reports
 - **BUSINESS_HEAD** — sees + manages only the Sales and Marketing departments (codes `SALES`, `MARKETING`): employees, tasks, attendance, leaves, reports; own chats only. Employee accounts are read-only, and there is no payroll access
 - **TEAM_LEAD** — sees + manages only their own department's employees, tasks, attendance, reports
 - **INFORMATION_SECURITY**, **PROJECT_MANAGER** — Development staff with the same access as EMPLOYEE. Their department is always Development and their reporting manager always an Operation Manager
@@ -92,7 +92,9 @@ company-wide access is meant.
 
 Leaves go to the employee's line manager (their reporting manager, or the
 department's team leads if none is set) and to HR; either one can approve
-(`LeaveAccess` in `apps/leaves/views.py`). Everyone gets one paid day of
+(`LeaveAccess` in `apps/leaves/views.py`). Both decisions are kept and shown
+(`approvals`): the first one counts, and the other side can still add its
+approval, but not reject. Everyone gets one paid day of
 casual leave per calendar month and 10 annual, 12 sick and 10 study days per calendar
 year, with no carry-over; further days and all other leave types are unpaid.
 Casual leave is one day at a time, once a month. Saturdays and Sundays never

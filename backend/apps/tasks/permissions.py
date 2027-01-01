@@ -4,7 +4,7 @@ from rest_framework import permissions
 class CanManageTask(permissions.BasePermission):
     """
     - CEO/CTO/HR/Team Lead can create+assign tasks (within their scope).
-    - Operation Manager can view every task but only change their own.
+    - Operation Manager can create, assign and change everyone's.
     - Employee can only update status/progress on tasks assigned to them.
     """
     def has_object_permission(self, request, view, obj):

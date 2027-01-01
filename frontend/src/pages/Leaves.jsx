@@ -41,6 +41,35 @@ function days(n) {
   return `${n} ${n === 1 ? "day" : "days"}`;
 }
 
+const DECISIONS = {
+  APPROVED: { icon: "fa-solid fa-circle-check", className: "text-mint", label: "Approved" },
+  REJECTED: { icon: "fa-solid fa-circle-xmark", className: "text-rose", label: "Rejected" },
+  PENDING: { icon: "fa-regular fa-clock", className: "text-amber", label: "Not approved yet" },
+};
+
+// One side of the approval: what the line manager, or HR, decided.
+function Decision({ title, decision, leaveStatus, waitingFor }) {
+  const open = decision.status === "PENDING";
+  // Once one side rejects, nobody is waiting for the other.
+  const { icon, className, label } = open && leaveStatus === "REJECTED"
+    ? { icon: "fa-solid fa-minus", className: "text-muted", label: "No decision" }
+    : DECISIONS[decision.status];
+  const name = open ? waitingFor : decision.by;
+  return (
+    <div className="flex items-center gap-2 bg-panel2 border border-line rounded-lg px-3 py-2 text-xs">
+      <i className={`${icon} ${className}`}></i>
+      <span>
+        <span className="text-muted">{title}: </span>
+        <span className={`font-medium ${className}`}>{label}</span>
+        {name && <span className="text-muted">{open ? ` (${name})` : ` by ${name}`}</span>}
+        {!open && decision.at && (
+          <span className="text-muted">, {new Date(decision.at).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</span>
+        )}
+      </span>
+    </div>
+  );
+}
+
 export default function Leaves() {
   const [balance, setBalance] = useState(null);
   const {
@@ -229,22 +258,31 @@ export default function Leaves() {
                         {l.leave_type.toLowerCase()} leave that {l.balance.per}: {l.balance.taken} taken, {l.balance.remaining} of {l.balance.allowed} left
                       </p>
                     )}
-                    {l.reviewed_by_username && (
-                      <p className="text-xs text-muted mt-1">
-                        {l.status === "APPROVED" ? "Approved" : "Rejected"} by {l.reviewed_by_username}
-                      </p>
-                    )}
                   </div>
                 </div>
                 <StatusPill status={l.status} />
               </div>
               {l.reason && <p className="text-sm text-muted mb-3 pl-3 border-l-2 border-line">{l.reason}</p>}
 
+              <div className="flex flex-wrap gap-2 mb-3">
+                <Decision
+                  title="Line manager" decision={l.approvals.manager} leaveStatus={l.status}
+                  waitingFor={l.approvals.manager.line_managers.join(", ") || "none set"}
+                />
+                <Decision title="HR" decision={l.approvals.hr} leaveStatus={l.status} />
+              </div>
+
               {l.review_comment && (
                 <div className="flex items-start gap-2 text-xs text-mint bg-mint/10 border border-mint/20 rounded-lg px-3 py-2 mb-3">
                   <i className="fa-solid fa-message mt-0.5"></i>
                   <span>Review note: {l.review_comment}</span>
                 </div>
+              )}
+
+              {l.can_add_approval && (
+                <Button variant="ghost" onClick={() => handleReview(l.id, "APPROVED")}>
+                  <i className="fa-solid fa-check text-mint"></i> Add my approval
+                </Button>
               )}
 
               {l.can_review && (

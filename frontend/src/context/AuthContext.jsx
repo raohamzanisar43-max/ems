@@ -231,8 +231,8 @@ export function AuthProvider({ children }) {
     ["ADMIN", "COO"].includes(user?.role);
 
 
-  // They see every department but are view-only.
-  const isViewOnlyManager =
+  // They see every department and manage everyone's tasks; the rest is view-only.
+  const isOperationManager =
     user?.role === "OPERATION_MANAGER";
 
   const canManageAllDepartments =
@@ -271,6 +271,7 @@ export function AuthProvider({ children }) {
   const canManageTasksAll =
     user?.can_manage_tasks_all ??
     (
+      isOperationManager ||
       canManageAllDepartments ||
       isDepartmentManager
     );
@@ -300,7 +301,7 @@ export function AuthProvider({ children }) {
         isHR,
         isCEO,
         isCTO,
-        isViewOnlyManager,
+        isOperationManager,
         isAdmin,
 
         canManageEmployees,

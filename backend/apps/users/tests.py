@@ -59,7 +59,6 @@ class OperationManagerAccessTests(APITestCase):
         message = Message.objects.create(
             conversation=chat, sender_id=emp.id, sender_username=emp.username, text="hi")
         urls = {
-            f"/api/tasks/tasks/{Task.objects.get(assigned_to_id=emp.id).id}/": {"status": "COMPLETED"},
             f"/api/leaves/leaves/{LeaveRequest.objects.get(employee_id=emp.id).id}/": {"reason": "y"},
             f"/api/reports/reports/{DailyReport.objects.get(employee_id=emp.id).id}/": {"summary": "y"},
             f"/api/attendance/attendance/{Attendance.objects.get(employee_id=emp.id).id}/": {"status": "LATE"},
@@ -79,17 +78,22 @@ class OperationManagerAccessTests(APITestCase):
             with self.subTest(url=url):
                 self.assertEqual(self.client.post(url, body, format="json").status_code, 403)
 
+    def test_assigns_and_changes_tasks_of_every_department(self):
+        people = {p["id"] for p in self.client.get("/api/auth/employees/directory/?for=tasks").data}
+        self.assertLessEqual({e.id for e in self.staff}, people)
+        first, second = self.staff
+        for emp in self.staff:
+            res = self.client.post("/api/tasks/tasks/", {
+                "title": "t", "assigned_to_id": emp.id, "assigned_to_username": emp.username,
+                "department_id": emp.department_id}, format="json")
+            self.assertEqual((res.status_code, res.data.get("assigned_to_id")), (201, emp.id))
+        url = f"/api/tasks/tasks/{Task.objects.get(assigned_to_id=first.id, title='SALES').id}/"
+        res = self.client.patch(url, {
+            "assigned_to_id": second.id, "assigned_to_username": second.username}, format="json")
+        self.assertEqual((res.status_code, res.data.get("assigned_to_id")), (200, second.id))
+        self.assertEqual(self.client.delete(url).status_code, 204)
+
     def test_can_still_work_on_own_records(self):
-        # A task aimed at someone else becomes the manager's own, as for employees.
-        emp = self.staff[0]
-        res = self.client.post("/api/tasks/tasks/", {
-            "title": "mine", "assigned_to_id": emp.id, "assigned_to_username": emp.username,
-        }, format="json")
-        self.assertEqual((res.status_code, res.data.get("assigned_to_id")), (201, self.manager.id))
-        res = self.client.patch(
-            f"/api/tasks/tasks/{res.data['id']}/",
-            {"status": "COMPLETED", "assigned_to_id": emp.id}, format="json")
-        self.assertEqual((res.status_code, res.data.get("assigned_to_id")), (200, self.manager.id))
         today = str(timezone.localdate())
         res = self.client.post("/api/leaves/leaves/", {
             "leave_type": "SICK", "start_date": today, "end_date": today, "reason": "x"}, format="json")

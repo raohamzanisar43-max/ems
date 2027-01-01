@@ -64,7 +64,7 @@ class CanEditEmployeeAccount(permissions.BasePermission):
     employee accounts, unless they were given "manage employees"."""
     def has_permission(self, request, view):
         u = request.user
-        if u.is_view_only_manager or u.is_business_head or u.is_cto:
+        if u.is_operation_manager or u.is_business_head or u.is_cto:
             return u.has_grant("can_manage_employees")
         return True
 

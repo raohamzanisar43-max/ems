@@ -11,7 +11,7 @@ def is_participant(user, conversation):
 class ChatWritePermission(permissions.BasePermission):
     """Operation managers can read every conversation but only write in their own."""
     def has_object_permission(self, request, view, obj):
-        if request.method in permissions.SAFE_METHODS or not request.user.is_view_only_manager:
+        if request.method in permissions.SAFE_METHODS or not request.user.is_operation_manager:
             return True
         return is_participant(request.user, getattr(obj, "conversation", obj))
 

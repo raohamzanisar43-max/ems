@@ -1,6 +1,8 @@
 from datetime import date, datetime, timedelta
+from importlib import import_module
 from unittest import mock
 
+from django.apps import apps
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
@@ -86,6 +88,84 @@ class ApprovalTests(LeaveTestCase):
         self.assertEqual(self.review(self.hr, leave).status_code, 400)
         leave.refresh_from_db()
         self.assertEqual((leave.status, leave.reviewed_by_id), ("REJECTED", self.lead.id))
+
+    def approvals(self, user, leave):
+        row = self.rows(user)[leave.id]
+        return tuple((row["approvals"][s]["status"], row["approvals"][s]["by"]) for s in ("manager", "hr"))
+
+    def test_hr_and_line_manager_see_each_others_decision(self):
+        waiting = ("PENDING", None)
+        for first, second, after_first in (
+            (self.lead, self.hr, (("APPROVED", "lead"), waiting)),
+            (self.hr, self.lead, (waiting, ("APPROVED", "hr"))),
+        ):
+            leave = self.leave(self.ali)
+            for viewer in (self.lead, self.hr, self.ali):
+                self.assertEqual(self.approvals(viewer, leave), (waiting, waiting))
+            self.assertEqual(self.review(first, leave).status_code, 200)
+            for viewer in (self.lead, self.hr, self.ali):
+                self.assertEqual(self.approvals(viewer, leave), after_first)
+            self.assertFalse(self.rows(first)[leave.id]["can_add_approval"])
+            row = self.rows(second)[leave.id]
+            self.assertEqual((row["status"], row["can_review"], row["can_add_approval"]), ("APPROVED", False, True))
+            self.assertEqual(row["approvals"]["manager"]["line_managers"], ["lead"])
+
+            # The other side can add its approval, but not undo the first one.
+            self.assertEqual(self.review(second, leave, "REJECTED").status_code, 400)
+            self.assertEqual(self.review(second, leave).status_code, 200)
+            self.assertEqual(self.approvals(self.ali, leave), (("APPROVED", "lead"), ("APPROVED", "hr")))
+            self.assertEqual(self.review(second, leave).status_code, 400)
+            leave.refresh_from_db()
+            self.assertEqual((leave.status, leave.reviewed_by_id), ("APPROVED", first.id))
+
+    def test_each_side_is_told_what_the_other_decided(self):
+        def told():
+            rows = Notification.objects.values_list("recipient_id", "message")
+            result = {(recipient, message.split(" (")[0]) for recipient, message in rows}
+            Notification.objects.all().delete()
+            return result
+
+        leave = self.leave(self.ali)
+        self.review(self.lead, leave)
+        by_lead = "Line manager @lead approved ali's casual leave"
+        self.assertEqual(told(), {
+            (self.ali.id, "Your casual leave"), (self.hr.id, by_lead), (self.hr2.id, by_lead)})
+        # The employee is told once, when the leave is decided.
+        self.review(self.hr, leave)
+        self.assertEqual(told(), {(self.lead.id, "HR @hr approved ali's casual leave")})
+
+    def test_whose_side_a_reviewer_is_on(self):
+        coo = User.objects.create(username="coo", role="COO")
+        cto = User.objects.create(username="cto", role="CTO")
+        ops = User.objects.create(username="ops", role="OPERATION_MANAGER", reporting_manager=coo)
+        clerk = User.objects.create(username="clerk", role="HR", reporting_manager=self.hr)
+        no, yes = "PENDING", "APPROVED"
+        for reviewer, employee, expected in (
+            (coo, self.ali, (no, yes)),
+            (coo, ops, (yes, no)),
+            (cto, self.other, (yes, no)),
+            (self.hr, clerk, (yes, yes)),
+        ):
+            leave = self.leave(employee)
+            self.assertEqual(self.review(reviewer, leave).status_code, 200)
+            leave.refresh_from_db()
+            self.assertEqual((leave.manager_status, leave.hr_status), expected, reviewer.username)
+
+    def test_leaves_reviewed_before_the_two_sides_existed(self):
+        migration = import_module("apps.leaves.migrations.0004_separate_approvals")
+        leaves = [
+            (self.leave(self.ali, status="APPROVED"), self.lead, ("APPROVED", "PENDING")),
+            (self.leave(self.ali, status="REJECTED"), self.hr, ("PENDING", "REJECTED")),
+            (self.leave(self.sara), None, ("PENDING", "PENDING")),
+        ]
+        for leave, reviewer, _ in leaves:
+            leave.reviewed_by_id = reviewer and reviewer.id
+            leave.save()
+        migration.split_decisions(apps, None)
+        for leave, reviewer, expected in leaves:
+            leave.refresh_from_db()
+            self.assertEqual((leave.manager_status, leave.hr_status), expected)
+            self.assertIn(reviewer and reviewer.id, (leave.manager_reviewed_by_id, leave.hr_reviewed_by_id))
 
     def test_nobody_reviews_or_changes_their_own_reviewed_leave(self):
         own = self.leave(self.hr)

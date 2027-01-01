@@ -3,6 +3,8 @@ from datetime import datetime, timedelta
 from django.utils import timezone
 from rest_framework import serializers
 from apps.attendance.shift import SHIFT_END, SHIFT_START, is_day_off
+from apps.users.line_managers import managers_of
+from apps.users.models import User
 from .models import LeaveRequest
 from .paid import (
     ANNUAL_MAX_DAYS, SHORT_LEAVE_MIN_MINUTES, SHORT_LEAVES_PER_MONTH, PaidLeave, has_casual_leave,
@@ -15,6 +17,8 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
     unpaid_days = serializers.SerializerMethodField()
     reviewed_by_username = serializers.SerializerMethodField()
     can_review = serializers.SerializerMethodField()
+    can_add_approval = serializers.SerializerMethodField()
+    approvals = serializers.SerializerMethodField()
     balance = serializers.SerializerMethodField()
 
     class Meta:
@@ -23,7 +27,8 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
             "id", "employee_id", "employee_username", "department_id",
             "leave_type", "start_date", "end_date", "start_time", "end_time", "reason",
             "status", "reviewed_by_id", "review_comment", "reviewed_at", "created_at",
-            "paid_days", "unpaid_days", "reviewed_by_username", "can_review", "balance",
+            "paid_days", "unpaid_days", "reviewed_by_username", "can_review", "can_add_approval",
+            "approvals", "balance",
         ]
         read_only_fields = [
             "employee_id", "employee_username", "department_id",
@@ -47,19 +52,48 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
         """What the employee has taken and has left of this type, for the approver."""
         return self._paid_leave(obj).balance(obj.leave_type, obj.start_date)
 
-    def get_reviewed_by_username(self, obj):
-        if not obj.reviewed_by_id:
+    def _username(self, user_id):
+        if not user_id:
             return None
-        from apps.users.models import User
         cache = self.context.setdefault("reviewers", {})
-        if obj.reviewed_by_id not in cache:
-            cache[obj.reviewed_by_id] = User.objects.filter(
-                id=obj.reviewed_by_id).values_list("username", flat=True).first()
-        return cache[obj.reviewed_by_id]
+        if user_id not in cache:
+            cache[user_id] = User.objects.filter(id=user_id).values_list("username", flat=True).first()
+        return cache[user_id]
+
+    def _line_managers(self, employee_id):
+        cache = self.context.setdefault("line_managers", {})
+        if employee_id not in cache:
+            employee = User.objects.select_related("reporting_manager").filter(id=employee_id).first()
+            cache[employee_id] = [self._username(i) for i in managers_of(employee)] if employee else []
+        return cache[employee_id]
+
+    def get_reviewed_by_username(self, obj):
+        return self._username(obj.reviewed_by_id)
+
+    def get_approvals(self, obj):
+        """What the line manager and HR each decided, so both can see it."""
+        return {
+            "manager": {
+                "status": obj.manager_status,
+                "by": self._username(obj.manager_reviewed_by_id),
+                "at": obj.manager_reviewed_at,
+                "line_managers": self._line_managers(obj.employee_id),
+            },
+            "hr": {
+                "status": obj.hr_status,
+                "by": self._username(obj.hr_reviewed_by_id),
+                "at": obj.hr_reviewed_at,
+            },
+        }
 
     def get_can_review(self, obj):
         access = self.context.get("access")
         return bool(access and obj.status == LeaveRequest.Status.PENDING and access.can_review(obj))
+
+    def get_can_add_approval(self, obj):
+        """Already approved by the other side, not yet by the viewer's."""
+        access = self.context.get("access")
+        return bool(access and access.open_sides(obj) and obj.status == LeaveRequest.Status.APPROVED)
 
     def validate(self, data):
         start = data.get("start_date", getattr(self.instance, "start_date", None))

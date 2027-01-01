@@ -13,7 +13,7 @@ const SYSTEM_ROLES = [
   { name: "COO", can_see_all_departments: true, can_manage_employees: true, can_manage_payroll: true, can_review_leaves_reports: true, can_manage_tasks_all: true },
   { name: "CTO (Development only)", can_see_all_departments: false, can_manage_employees: true, can_manage_payroll: false, can_review_leaves_reports: true, can_manage_tasks_all: true },
   { name: "HR", can_see_all_departments: true, can_manage_employees: true, can_manage_payroll: true, can_review_leaves_reports: true, can_manage_tasks_all: true },
-  { name: "Operation Manager (reports to COO)", can_see_all_departments: true, can_manage_employees: false, can_manage_payroll: false, can_review_leaves_reports: false, can_manage_tasks_all: false },
+  { name: "Operation Manager (reports to COO)", can_see_all_departments: true, can_manage_employees: false, can_manage_payroll: false, can_review_leaves_reports: false, can_manage_tasks_all: true },
   { name: "Business Head (Sales & Marketing only)", can_see_all_departments: false, can_manage_employees: true, can_manage_payroll: false, can_review_leaves_reports: true, can_manage_tasks_all: true },
   { name: "Information Security (reports to Operation Manager)", can_see_all_departments: false, can_manage_employees: false, can_manage_payroll: false, can_review_leaves_reports: false, can_manage_tasks_all: false },
   { name: "Project Manager (reports to Operation Manager)", can_see_all_departments: false, can_manage_employees: false, can_manage_payroll: false, can_review_leaves_reports: false, can_manage_tasks_all: false },

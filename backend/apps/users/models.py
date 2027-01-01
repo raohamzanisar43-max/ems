@@ -216,9 +216,10 @@ class User(AbstractUser):
         return self.role == self.Role.HR
 
     @property
-    def is_view_only_manager(self):
-        """Operation managers see every department's data but change only
-        their own records (and review their direct reports')."""
+    def is_operation_manager(self):
+        """Operation managers see every department's data and manage
+        everyone's tasks; other records they change only for themselves (and
+        review their direct reports')."""
         return self.role == self.Role.OPERATION_MANAGER
 
     @property
@@ -299,7 +300,7 @@ class User(AbstractUser):
 
     @property
     def sees_all_by_role(self):
-        return self.can_manage_all_departments or self.is_view_only_manager
+        return self.can_manage_all_departments or self.is_operation_manager
 
     @property
     def can_see_all_departments(self):
@@ -308,7 +309,11 @@ class User(AbstractUser):
     def manages_all(self, permission):
         """Company-wide, where the can_* properties below are also true for
         those who manage only certain departments."""
-        return self.can_manage_all_departments or self.has_grant(permission)
+        return (
+            self.can_manage_all_departments
+            or (self.is_operation_manager and permission == "can_manage_tasks_all")
+            or self.has_grant(permission)
+        )
 
     @property
     def can_manage_employees(self):

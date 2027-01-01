@@ -24,7 +24,7 @@ const COVERED_BY_ROLE = {
   COO: ALL,
   HR: ALL.filter((key) => key !== "can_manage_tasks_all"),
   CEO: ["can_see_all_departments", "can_manage_employees"],
-  OPERATION_MANAGER: ["can_see_all_departments"],
+  OPERATION_MANAGER: ["can_see_all_departments", "can_manage_tasks_all"],
   FINANCE: ["can_manage_payroll"],
 };
 

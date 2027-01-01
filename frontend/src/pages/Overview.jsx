@@ -11,7 +11,7 @@ const ROLE_ACCESS_LABEL = {
   COO: "Full Admin Access",
   CTO: "Development Department Access",
   HR: "Full Admin Access",
-  OPERATION_MANAGER: "View-Only Access (All Departments)",
+  OPERATION_MANAGER: "All Departments, Assigns Tasks",
   BUSINESS_HEAD: "Sales & Marketing Access",
   FINANCE: "Finance Access",
   TEAM_LEAD: "Department Lead Access",

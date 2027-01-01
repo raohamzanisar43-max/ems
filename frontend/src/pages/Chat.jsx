@@ -15,7 +15,7 @@ function getConversationTitle(c, currentUser) {
 }
 
 export default function Chat() {
-  const { user, isViewOnlyManager } = useAuth();
+  const { user, isOperationManager } = useAuth();
   const {
     items: conversations, page, count, hasNext, hasPrevious, loading, error, setError, goToPage, reload: reloadConversations,
   } = usePaginatedList("/api/chat/conversations/", "Couldn't load chat.");
@@ -29,7 +29,7 @@ export default function Chat() {
   const messagesEndRef = useRef(null);
   // Operation managers can read every chat but only write in their own.
   const canWrite =
-    !isViewOnlyManager || (active?.participant_ids || []).includes(user?.id);
+    !isOperationManager || (active?.participant_ids || []).includes(user?.id);
 
   useEffect(() => {
     if (!showNew) return;
