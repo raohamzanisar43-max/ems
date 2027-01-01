@@ -10,11 +10,12 @@ from rest_framework import viewsets, permissions
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
-from apps.common.permissions import own_or_department
+from apps.common.permissions import is_superadmin, own_or_department
 from . import leave_days
 from .filters import AttendanceFilter
 from .missing import missing_rows
 from .models import Attendance
+from .monthly_report import monthly_report
 from .office_network import require_office_network
 from .permissions import CanManageAttendance
 from .serializers import AttendanceSerializer
@@ -280,6 +281,22 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             obj.status = Attendance.Status.PRESENT
         obj.save()
         return Response(AttendanceSerializer(obj).data)
+
+    @action(detail=False, methods=["get"])
+    def monthly_report(self, request):
+        """HR, Admin and COO: everyone's month with late and absent days and
+        leaves. ?month=YYYY-MM, default the current month."""
+        if not (is_superadmin(request.user) or request.user.is_hr):
+            raise PermissionDenied("Only HR and Admin can see the monthly report.")
+        raw_month = request.query_params.get("month")
+        try:
+            month = datetime.strptime(raw_month, "%Y-%m") if raw_month else timezone.localdate()
+        except ValueError:
+            raise ValidationError({"month": "Use the format YYYY-MM."})
+        return Response({
+            "month": f"{month.year:04d}-{month.month:02d}",
+            "employees": monthly_report(month.year, month.month),
+        })
 
     @action(detail=False, methods=["get"])
     def export_csv(self, request):

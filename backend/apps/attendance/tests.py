@@ -4,6 +4,7 @@ from unittest import mock
 from django.utils import timezone
 from rest_framework.test import APITestCase
 
+from apps.leaves.models import LeaveRequest
 from apps.users.models import User
 from .models import Attendance
 
@@ -624,3 +625,86 @@ class DateRangeTests(APITestCase):
         self.client.force_authenticate(self.hr)
         for url in (URL, URL + "export_csv/"):
             self.assertEqual(self.client.get(url, {"date_from": "yesterday"}).status_code, 400)
+
+
+class MonthlyReportTests(APITestCase):
+    """12 to 14 January 2026 are Monday to Wednesday; "today" is the 14th."""
+
+    @classmethod
+    def setUpTestData(cls):
+        new = User.objects.create
+        cls.hr = new(username="hr", role="HR")
+        cls.ali = new(username="ali", first_name="Ali", last_name="Khan")
+        cls.sara = new(username="sara")
+        cls.left = new(username="left", is_active_employee=False)
+        new(username="newcomer", date_joined_company="2026-02-02")
+        User.objects.update(date_joined=at(9, 0) - timedelta(days=60))
+        new(username="later-account", date_joined=at(9, 0) + timedelta(days=60))
+
+        def mark(user, day, status, hour=9):
+            Attendance.objects.create(
+                employee_id=user.id, employee_username=user.username, status=status, date=f"2026-01-{day}",
+                check_in=None if status == "LEAVE" else at(hour, 0) + timedelta(days=day - 12))
+
+        mark(cls.ali, 12, "LATE", hour=11)
+        mark(cls.ali, 13, "PRESENT")
+        mark(cls.ali, 14, "LEAVE")
+        mark(cls.ali, 15, "LEAVE")  # approved for tomorrow: not taken yet
+        mark(cls.sara, 13, "PRESENT")
+        mark(cls.left, 12, "PRESENT")
+
+        def leave(user, start, end, status="APPROVED", leave_type="ANNUAL"):
+            LeaveRequest.objects.create(
+                employee_id=user.id, employee_username=user.username, leave_type=leave_type,
+                start_date=start, end_date=end, status=status, reviewed_at=at(9, 0))
+
+        leave(cls.ali, "2026-01-14", "2026-01-15")
+        leave(cls.ali, "2026-01-29", "2026-02-03", leave_type="UNPAID")
+        leave(cls.ali, "2026-02-10", "2026-02-10")
+        leave(cls.sara, "2026-01-20", "2026-01-20", status="REJECTED")
+
+    def report(self, user=None, **params):
+        self.client.force_authenticate(user or self.hr)
+        with mock.patch("django.utils.timezone.now", return_value=at(12, 0) + timedelta(days=2)):
+            return self.client.get(URL + "monthly_report/", params)
+
+    def employees(self, **params):
+        res = self.report(**params)
+        self.assertEqual(res.status_code, 200, res.data)
+        return {entry["username"]: entry for entry in res.data["employees"]}
+
+    def test_late_absent_and_leave_days(self):
+        ali = self.employees(month="2026-01")["ali"]
+        self.assertEqual(ali["name"], "Ali Khan")
+        self.assertEqual(ali["counts"], {
+            "PRESENT": 1, "LATE": 1, "LEAVE": 1, "ABSENT": 0, "HALF_DAY": 0, "SHORT_LEAVE": 0})
+        self.assertEqual([(str(late["date"]), late["check_in"]) for late in ali["late"]], [("2026-01-12", at(11, 0))])
+
+        sara = self.employees(month="2026-01")["sara"]
+        self.assertEqual([str(day) for day in sara["absent"]], ["2026-01-12"])
+        self.assertEqual(sara["counts"]["NOT_CHECKED_IN"], 1)
+
+    def test_leaves_of_the_month(self):
+        employees = self.employees(month="2026-01")
+        annual, unpaid = employees["ali"]["leaves"]
+        self.assertEqual((annual["days_in_month"], annual["paid_days"], annual["unpaid_days"]), (2, 2, 0))
+        # 29 and 30 January; 2 and 3 February belong to the next month.
+        self.assertEqual((unpaid["days_in_month"], unpaid["paid_days"], unpaid["unpaid_days"]), (2, 0, 4))
+        self.assertEqual([leave["status"] for leave in employees["sara"]["leaves"]], ["REJECTED"])
+
+    def test_who_is_listed(self):
+        self.assertEqual(set(self.employees(month="2026-01")), {"hr", "ali", "sara", "left"})
+        self.assertEqual(set(self.employees(month="2026-02")), {"hr", "ali", "sara", "newcomer"})
+
+    def test_deleted_account_keeps_its_records(self):
+        User.objects.filter(id=self.left.id).delete()
+        self.assertEqual(self.employees(month="2026-01")["left"]["counts"]["PRESENT"], 1)
+
+    def test_current_month_by_default(self):
+        self.assertEqual(self.report().data["month"], "2026-01")
+        self.assertEqual(self.report(month="2026-13").status_code, 400)
+
+    def test_only_hr_admin_and_coo(self):
+        for role, status in (("ADMIN", 200), ("COO", 200), ("TEAM_LEAD", 403), ("CEO", 403), ("EMPLOYEE", 403)):
+            user = User.objects.create(username=f"user-{role}", role=role)
+            self.assertEqual(self.report(user).status_code, status, role)

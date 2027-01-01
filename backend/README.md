@@ -148,6 +148,14 @@ with the office's public IP (`apps/attendance/office_network.py`). The server mu
 sit behind exactly one proxy that appends to `X-Forwarded-For`, as
 `deploy/nginx-ems.conf` does.
 
+## Monthly report
+
+HR, Admin and COO have a Monthly Report page: per employee, the month's present, late,
+absent, leave, short and half days, on which dates they were late or absent, and every
+leave request, with search by name and a CSV. It reads
+`/api/attendance/attendance/monthly_report/?month=YYYY-MM`
+(`apps/attendance/monthly_report.py`).
+
 ## Attendance alerts
 
 `python manage.py send_attendance_alerts` runs every minute (the `scheduler`

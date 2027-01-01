@@ -10,6 +10,7 @@ import Tasks from "./pages/Tasks";
 import Attendance from "./pages/Attendance";
 import Leaves from "./pages/Leaves";
 import Reports from "./pages/Reports";
+import MonthlyReport from "./pages/MonthlyReport";
 import Payroll from "./pages/Payroll";
 import Employees from "./pages/Employees";
 import Chat from "./pages/Chat";
@@ -38,6 +39,7 @@ export default function App() {
             <Route path="attendance" element={<Attendance />} />
             <Route path="leaves" element={<Leaves />} />
             <Route path="reports" element={<Reports />} />
+            <Route path="monthly-report" element={<MonthlyReport />} />
             <Route path="payroll" element={<Payroll />} />
             <Route path="employees" element={<Employees />} />
             <Route path="chat" element={<Chat />} />

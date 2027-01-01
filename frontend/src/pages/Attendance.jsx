@@ -4,6 +4,7 @@ import api from "../api/client";
 import { useAuth } from "../context/useAuth";
 import { usePaginatedList } from "../hooks/usePaginatedList";
 import LeaveBalance from "../components/LeaveBalance";
+import MonthYearPicker from "../components/MonthYearPicker";
 import { PageHeader, Card, StatusPill, EmptyState, Loading, ErrorBanner, Button, Avatar, Pagination } from "../components/ui";
 
 const ATTENDANCE_STYLES = `
@@ -107,10 +108,6 @@ const STATUS_DOT = {
 };
 
 const WEEKDAY_LABELS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
-const MONTH_NAMES = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
 const ROLE_LABELS = {
   ADMIN: "Admin",
   CEO: "CEO",
@@ -245,32 +242,6 @@ function StatTile({ icon, label, value, hint }) {
           {hint && <p className="attendance-tile-hint">{hint}</p>}
         </div>
       </div>
-    </div>
-  );
-}
-function MonthYearPicker({ year, month, onChange }) {
-  const currentYear = new Date().getFullYear();
-  const years = [currentYear, currentYear - 1];
-  return (
-    <div className="flex items-center gap-1.5">
-      <select
-        value={month}
-        onChange={(e) => onChange(year, Number(e.target.value))}
-        className="bg-panel2 border border-line rounded-lg px-2.5 py-1.5 text-sm text-ink outline-none focus:border-signal"
-      >
-        {MONTH_NAMES.map((m, i) => (
-          <option key={m} value={i + 1}>{m}</option>
-        ))}
-      </select>
-      <select
-        value={year}
-        onChange={(e) => onChange(Number(e.target.value), month)}
-        className="bg-panel2 border border-line rounded-lg px-2.5 py-1.5 text-sm text-ink outline-none focus:border-signal"
-      >
-        {years.map((y) => (
-          <option key={y} value={y}>{y}</option>
-        ))}
-      </select>
     </div>
   );
 }

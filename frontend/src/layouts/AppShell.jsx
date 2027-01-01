@@ -83,6 +83,7 @@ const PAGE_TITLES = {
   "/leaves": "Leaves",
   "/reports": "Daily Reports",
   "/chat": "Chat",
+  "/monthly-report": "Monthly Report",
   "/payroll": "Payroll",
   "/employees": "Employees",
   "/roles": "Roles",
@@ -383,6 +384,13 @@ export default function AppShell() {
             {(isHR ||
               isAdmin) && (
               <>
+                <NavItem
+                  to="/monthly-report"
+                  icon="fa-solid fa-chart-column"
+                  label="Monthly Report"
+                  onClick={closeMobile}
+                />
+
                 <NavItem
                   to="/roles"
                   icon="fa-solid fa-user-tag"
