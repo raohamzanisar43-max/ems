@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../api/client";
 import { useAuth } from "../context/useAuth";
+import CheckInOutButton from "../components/CheckInOutButton";
 import { useShellToast } from "../layouts/ShellToastContext";
 import { Card, Loading, StatusPill } from "../components/ui";
 
@@ -31,6 +32,10 @@ function todayStr() {
   const m = String(d.getMonth() + 1).padStart(2, "0");
   const day = String(d.getDate()).padStart(2, "0");
   return `${y}-${m}-${day}`;
+}
+
+function formatTime(iso) {
+  return new Date(iso).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
 }
 
 function DepartmentBoard() {
@@ -231,7 +236,7 @@ export default function Overview() {
           api.get("/api/tasks/tasks/", { params: { page_size: 500 } }),
           api.get("/api/reports/reports/", { params: { page_size: 1 } }),
           api.get("/api/leaves/leaves/", { params: { page_size: 1 } }),
-          api.get("/api/attendance/attendance/", { params: { page_size: 100 } }),
+          api.get("/api/attendance/attendance/", { params: { page_size: 100, employee_id: user?.id } }),
           api.get("/api/auth/employees/me/"),
         ]);
 
@@ -281,13 +286,11 @@ export default function Overview() {
     setAttendanceBusy(true);
     try {
       if (isCheckedIn && !isCheckedOut) {
-        // ON -> OFF: check out.
         const { data } = await api.post("/api/attendance/attendance/check_out/");
         setTodayAttendance(data);
         showToast("Checked out.", "success");
       } else {
-        // OFF -> ON: check in. The backend re-opens today's existing
-        // attendance row when it was previously checked out.
+        // After a check-out this reopens today's record.
         const { data } = await api.post("/api/attendance/attendance/check_in/");
         setTodayAttendance(data);
         showToast("Checked in.", "success");
@@ -295,7 +298,8 @@ export default function Overview() {
     } catch (err) {
       showToast(err.response?.data?.detail || "Couldn't update attendance.", "error");
     } finally {
-      setAttendanceBusy(false);
+      // Until the button has flipped, so a double click does not check out again.
+      setTimeout(() => setAttendanceBusy(false), 700);
     }
   }
 
@@ -318,30 +322,23 @@ export default function Overview() {
         </div>
 
         <div className="relative z-10 flex items-center gap-3 bg-panel border border-line px-3.5 py-2 rounded-lg shadow-sm shrink-0">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
             <div className="flex items-center gap-2">
               <span className="relative flex h-4 w-4">
                 {isCheckedIn && !isCheckedOut && <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-signal opacity-60"></span>}
                 <span className={`relative inline-flex rounded-full h-4 w-4 shadow-[0_0_10px_rgba(0,95,183,0.35)] ${isCheckedIn && !isCheckedOut ? "bg-signal" : "bg-muted"}`}></span>
               </span>
               <span className="text-base font-semibold text-ink whitespace-nowrap">
-                {isCheckedOut ? "Checked Out" : isCheckedIn ? "Checked In" : "Not Checked In"}
+                {isCheckedOut
+                  ? `Checked out at ${formatTime(todayAttendance.check_out)}`
+                  : isCheckedIn ? `Checked in at ${formatTime(todayAttendance.check_in)}` : "Not checked in"}
               </span>
             </div>
 
-            <div className="w-px h-10 bg-line mx-1" />
-
-            <label className="relative inline-flex items-center cursor-pointer group">
-              <input
-                type="checkbox"
-                className="sr-only peer"
-                checked={isCheckedIn && !isCheckedOut}
-                disabled={attendanceBusy}
-                onChange={toggleAttendance}
-              />
-              <div className="w-16 h-8 bg-panel2 rounded-full after:content-[''] after:absolute after:top-[4px] after:left-[4px] after:bg-white after:border after:border-line after:rounded-full after:h-6 after:w-6 after:transition-all peer-checked:after:translate-x-full peer-checked:bg-signal shadow-[inset_0_2px_4px_rgba(0,0,0,0.08)] peer-disabled:opacity-60" />
-              <span className="ml-3 text-sm font-semibold text-muted group-hover:text-signal transition-colors whitespace-nowrap">Toggle Status</span>
-            </label>
+            <CheckInOutButton
+              checkedIn={isCheckedIn} checkedOut={isCheckedOut}
+              disabled={attendanceBusy || loading} onClick={toggleAttendance}
+            />
           </div>
         </div>
 

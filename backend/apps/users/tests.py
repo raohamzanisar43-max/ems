@@ -325,7 +325,7 @@ class BusinessHeadScopeTests(DepartmentScopeFixture, APITestCase):
                 self.assertEqual(self.review("leaves", LeaveRequest, emp), expected)
                 self.assertEqual(self.review("reports", DailyReport, emp), expected)
         self.assertEqual(
-            set(LeaveRequest.objects.filter(status="APPROVED").values_list("employee_id", flat=True)),
+            set(LeaveRequest.objects.filter(manager_status="APPROVED").values_list("employee_id", flat=True)),
             {self.sales.id, self.marketing.id})
 
     def test_cannot_approve_own_leave(self):

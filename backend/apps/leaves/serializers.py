@@ -19,6 +19,7 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
     can_review = serializers.SerializerMethodField()
     can_add_approval = serializers.SerializerMethodField()
     approvals = serializers.SerializerMethodField()
+    waiting_for = serializers.SerializerMethodField()
     balance = serializers.SerializerMethodField()
 
     class Meta:
@@ -28,7 +29,7 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
             "leave_type", "start_date", "end_date", "start_time", "end_time", "reason",
             "status", "reviewed_by_id", "review_comment", "reviewed_at", "created_at",
             "paid_days", "unpaid_days", "reviewed_by_username", "can_review", "can_add_approval",
-            "approvals", "balance",
+            "approvals", "waiting_for", "balance",
         ]
         read_only_fields = [
             "employee_id", "employee_username", "department_id",
@@ -86,12 +87,17 @@ class LeaveRequestSerializer(serializers.ModelSerializer):
             },
         }
 
+    def get_waiting_for(self, obj):
+        """The sides, "manager" and "hr", whose approval is still missing."""
+        from .views import waiting_for
+        return waiting_for(obj)
+
     def get_can_review(self, obj):
         access = self.context.get("access")
-        return bool(access and obj.status == LeaveRequest.Status.PENDING and access.can_review(obj))
+        return bool(access and obj.status == LeaveRequest.Status.PENDING and access.open_sides(obj))
 
     def get_can_add_approval(self, obj):
-        """Already approved by the other side, not yet by the viewer's."""
+        """Approved by the other side only, from before both were needed."""
         access = self.context.get("access")
         return bool(access and access.open_sides(obj) and obj.status == LeaveRequest.Status.APPROVED)
 

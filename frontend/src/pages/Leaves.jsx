@@ -44,17 +44,17 @@ function days(n) {
 const DECISIONS = {
   APPROVED: { icon: "fa-solid fa-circle-check", className: "text-mint", label: "Approved" },
   REJECTED: { icon: "fa-solid fa-circle-xmark", className: "text-rose", label: "Rejected" },
-  PENDING: { icon: "fa-regular fa-clock", className: "text-amber", label: "Not approved yet" },
+  PENDING: { icon: "fa-regular fa-clock", className: "text-amber", label: "Approval pending" },
 };
 
 // One side of the approval: what the line manager, or HR, decided.
-function Decision({ title, decision, leaveStatus, waitingFor }) {
+function Decision({ title, decision, needed, waitingFor }) {
   const open = decision.status === "PENDING";
-  // Once one side rejects, nobody is waiting for the other.
-  const { icon, className, label } = open && leaveStatus === "REJECTED"
-    ? { icon: "fa-solid fa-minus", className: "text-muted", label: "No decision" }
+  // Nobody waits for it once the other side rejects, or if there is no line manager.
+  const { icon, className, label } = open && !needed
+    ? { icon: "fa-solid fa-minus", className: "text-muted", label: "No decision needed" }
     : DECISIONS[decision.status];
-  const name = open ? waitingFor : decision.by;
+  const name = open ? needed && waitingFor : decision.by;
   return (
     <div className="flex items-center gap-2 bg-panel2 border border-line rounded-lg px-3 py-2 text-xs">
       <i className={`${icon} ${className}`}></i>
@@ -266,11 +266,16 @@ export default function Leaves() {
 
               <div className="flex flex-wrap gap-2 mb-3">
                 <Decision
-                  title="Line manager" decision={l.approvals.manager} leaveStatus={l.status}
-                  waitingFor={l.approvals.manager.line_managers.join(", ") || "none set"}
+                  title="Line manager" decision={l.approvals.manager} needed={l.waiting_for.includes("manager") || l.can_add_approval}
+                  waitingFor={l.approvals.manager.line_managers.join(", ")}
                 />
-                <Decision title="HR" decision={l.approvals.hr} leaveStatus={l.status} />
+                <Decision title="HR" decision={l.approvals.hr} needed={l.waiting_for.includes("hr") || l.can_add_approval} />
               </div>
+              {l.waiting_for.length === 1 && Object.values(l.approvals).some((a) => a.status === "APPROVED") && (
+                <p className="text-xs text-muted mb-3">
+                  One approval done. The leave is approved once {l.waiting_for[0] === "hr" ? "HR" : "the line manager"} approves too.
+                </p>
+              )}
 
               {l.review_comment && (
                 <div className="flex items-start gap-2 text-xs text-mint bg-mint/10 border border-mint/20 rounded-lg px-3 py-2 mb-3">

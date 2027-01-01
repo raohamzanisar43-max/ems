@@ -31,8 +31,8 @@ class LeaveAccess:
     - CTO / Business Head: also those of their departments.
     - Operation Manager and people given "see all departments": see everyone's,
       approve only as a line manager.
-    Nobody approves their own. The line manager's and HR's decisions are kept
-    separately (`sides`).
+    Nobody approves their own. The line manager and HR each decide for their
+    own side (`sides`), and a leave is approved once both have (`waiting_for`).
     """
 
     def __init__(self, user):
@@ -48,6 +48,10 @@ class LeaveAccess:
     @cached_property
     def managed_ids(self):
         return set(managed_by(self.user).values_list("id", flat=True))
+
+    @cached_property
+    def hr_ids(self):
+        return set(hr_ids())
 
     def visible(self, queryset):
         if self.sees_all:
@@ -65,21 +69,57 @@ class LeaveAccess:
             return []
         manages = leave.employee_id in self.managed_ids or leave.department_id in self.department_ids
         sides = ["manager"] if manages else []
-        # Admin and COO decide on HR's side, except for people they manage.
-        if self.user.is_hr or (self.reviews_all and not manages):
+        # Admin and COO decide on HR's side, except for people they manage;
+        # for those too when there is nobody else in HR to do it.
+        other_hr = self.hr_ids - {leave.employee_id}
+        if self.user.is_hr or (self.reviews_all and not (manages and other_hr)):
             sides.append("hr")
         return sides
 
     def open_sides(self, leave):
-        return [side for side in self.sides(leave)
-                if getattr(leave, f"{side}_status") == LeaveRequest.Status.PENDING]
+        sides = self.sides(leave)
+        undecided = [side for side in sides if getattr(leave, f"{side}_status") == LeaveRequest.Status.PENDING]
+        if (not undecided and "hr" in sides and leave.status == LeaveRequest.Status.PENDING
+                and not waiting_for(leave)):
+            # The line manager it was waiting for is gone: HR can complete it.
+            return ["hr"]
+        return undecided
 
     def can_review(self, leave):
         return bool(self.sides(leave))
 
 
+def waiting_for(leave):
+    """The sides that still have to approve a pending leave. An employee
+    without a line manager only needs HR."""
+    if leave.status != LeaveRequest.Status.PENDING:
+        return []
+    sides = []
+    if leave.manager_status == LeaveRequest.Status.PENDING:
+        employee = User.objects.select_related("reporting_manager").filter(id=leave.employee_id).first()
+        if employee and managers_of(employee):
+            sides.append("manager")
+    if leave.hr_status == LeaveRequest.Status.PENDING:
+        sides.append("hr")
+    return sides
+
+
 def hr_ids():
     return User.objects.filter(role=User.Role.HR, is_active=True).values_list("id", flat=True)
+
+
+SIDE_NAMES = {"manager": "line manager", "hr": "HR"}
+
+
+def tell_employee(leave, sides, reviewer):
+    """What was decided, and whose approval is still missing."""
+    message = f"Your {describe(leave)} was {getattr(leave, f'{sides[0]}_status').lower()} by @{reviewer.username}"
+    waiting = waiting_for(leave)
+    if waiting:
+        message += f". It still needs approval from {' and '.join(SIDE_NAMES[side] for side in waiting)}"
+    elif leave.status == LeaveRequest.Status.APPROVED and leave.manager_status == leave.hr_status:
+        message += " and is now fully approved"
+    Notification.objects.create(recipient_id=leave.employee_id, message=f"{message}.")
 
 
 def tell_other_side(leave, sides, reviewer):
@@ -88,15 +128,17 @@ def tell_other_side(leave, sides, reviewer):
     if employee is None or len(sides) == 2:
         return
     if sides == ["manager"]:
-        who, recipients = "Line manager", hr_ids()
+        who, other, recipients = "Line manager", "hr", hr_ids()
     else:
-        who, recipients = "HR" if reviewer.is_hr else reviewer.get_role_display(), managers_of(employee)
+        who = "HR" if reviewer.is_hr else reviewer.get_role_display()
+        other, recipients = "manager", managers_of(employee)
     decision = getattr(leave, f"{sides[0]}_status").lower()
     name = f"{employee.first_name} {employee.last_name}".strip() or employee.username
+    message = f"{who} @{reviewer.username} {decision} {name}'s {describe(leave)}."
+    if other in waiting_for(leave):
+        message += " It still needs your approval."
     Notification.objects.bulk_create(
-        Notification(
-            recipient_id=recipient,
-            message=f"{who} @{reviewer.username} {decision} {name}'s {describe(leave)}.")
+        Notification(recipient_id=recipient, message=message)
         for recipient in {*recipients} - {reviewer.id, employee.id}
     )
 
@@ -131,7 +173,7 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
             employee_username=user.username,
             department_id=user.department_id,
         )
-        # Either the line manager or HR can approve it, so tell both.
+        # Both the line manager and HR have to approve it.
         approvers = ({*managers_of(user), *hr_ids()}) - {user.id}
         name = f"{user.first_name} {user.last_name}".strip() or user.username
         Notification.objects.bulk_create(
@@ -147,7 +189,8 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
             if user.can_review_leaves_reports and self.access.can_review(instance):
                 return
             raise PermissionDenied("You can only change your own leave request.")
-        if instance.status != LeaveRequest.Status.PENDING:
+        # Also after one approval: it was given for these dates.
+        if {instance.status, instance.manager_status, instance.hr_status} != {LeaveRequest.Status.PENDING}:
             raise PermissionDenied("This leave request has already been reviewed and can no longer be changed.")
 
     def perform_update(self, serializer):
@@ -187,41 +230,36 @@ class LeaveRequestViewSet(viewsets.ModelViewSet):
             raise PermissionDenied("Only this employee's line manager or HR can review their leave.")
 
         with transaction.atomic():
-            # Several people can review the same request: the first decision
-            # stands, and the other side can only add its approval to it.
-            leave_request = LeaveRequest.objects.select_for_update().get(pk=leave_request.pk)
-            first = leave_request.status == LeaveRequest.Status.PENDING
-            sides = self.access.open_sides(leave_request)
-            if not sides or leave_request.status == LeaveRequest.Status.REJECTED:
+            # Several people can review the same request. It is approved once
+            # both sides have approved; one rejection is enough to reject it.
+            leave = LeaveRequest.objects.select_for_update().get(pk=leave_request.pk)
+            pending = leave.status == LeaveRequest.Status.PENDING
+            sides = self.access.open_sides(leave)
+            if not sides or leave.status == LeaveRequest.Status.REJECTED:
                 raise ValidationError({"detail": "This leave request has already been reviewed."})
-            serializer = ReviewLeaveRequestSerializer(leave_request, data=request.data)
+            serializer = ReviewLeaveRequestSerializer(leave, data=request.data)
             serializer.is_valid(raise_exception=True)
             decision, now = serializer.validated_data["status"], timezone.now()
-            if not first and decision != LeaveRequest.Status.APPROVED:
+            # Approved by one side only, from before both were needed.
+            if not pending and decision != LeaveRequest.Status.APPROVED:
                 raise ValidationError({"detail": "This leave is already approved and can no longer be rejected."})
-            decided = {}
             for side in sides:
-                decided[f"{side}_status"] = decision
-                decided[f"{side}_reviewed_by_id"] = request.user.id
-                decided[f"{side}_reviewed_at"] = now
-            if first:
-                updated = serializer.save(reviewed_by_id=request.user.id, reviewed_at=now, **decided)
-                if updated.status == LeaveRequest.Status.APPROVED:
-                    leave_days.refresh(updated.employee_id, leave_dates(updated))
-            else:
-                updated = leave_request
-                for field, value in decided.items():
-                    setattr(updated, field, value)
-                updated.save(update_fields=list(decided))
+                setattr(leave, f"{side}_status", decision)
+                setattr(leave, f"{side}_reviewed_by_id", request.user.id)
+                setattr(leave, f"{side}_reviewed_at", now)
+            note = serializer.validated_data.get("review_comment", "").strip()
+            leave.review_comment = "; ".join(filter(None, [leave.review_comment, note]))
+            if pending and (decision == LeaveRequest.Status.REJECTED or not waiting_for(leave)):
+                leave.status, leave.reviewed_by_id, leave.reviewed_at = decision, request.user.id, now
+            leave.save()
+            if pending and leave.status == LeaveRequest.Status.APPROVED:
+                leave_days.refresh(leave.employee_id, leave_dates(leave))
 
         try:
-            if first:
-                Notification.objects.create(
-                    recipient_id=updated.employee_id,
-                    message=f"Your {describe(updated)} was {updated.status.lower()} by @{request.user.username}.",
-                )
-            tell_other_side(updated, sides, request.user)
+            if pending:
+                tell_employee(leave, sides, request.user)
+            tell_other_side(leave, sides, request.user)
         except Exception:
-            logger.exception("Could not send the notifications about the leave of user %s", updated.employee_id)
+            logger.exception("Could not send the notifications about the leave of user %s", leave.employee_id)
 
-        return Response(self.get_serializer(updated).data)
+        return Response(self.get_serializer(leave).data)

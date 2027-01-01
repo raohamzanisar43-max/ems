@@ -91,10 +91,11 @@ people who manage only certain departments; use `user.manages_all(...)` where
 company-wide access is meant.
 
 Leaves go to the employee's line manager (their reporting manager, or the
-department's team leads if none is set) and to HR; either one can approve
-(`LeaveAccess` in `apps/leaves/views.py`). Both decisions are kept and shown
-(`approvals`): the first one counts, and the other side can still add its
-approval, but not reject. Everyone gets one paid day of
+department's team leads if none is set) and to HR, and both have to
+approve (`LeaveAccess` and `waiting_for` in `apps/leaves/views.py`); one rejection
+rejects it. An employee without a line manager only needs HR. Until both have
+approved, the leave stays Pending, does not count as taken and does not show in
+attendance; everyone sees who has approved and who has not (`approvals`). Everyone gets one paid day of
 casual leave per calendar month and 10 annual, 12 sick and 10 study days per calendar
 year, with no carry-over; further days and all other leave types are unpaid.
 Casual leave is one day at a time, once a month. Saturdays and Sundays never

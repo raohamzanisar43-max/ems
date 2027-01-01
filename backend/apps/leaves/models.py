@@ -33,8 +33,8 @@ class LeaveRequest(models.Model):
     review_comment = models.TextField(blank=True)
     reviewed_at = models.DateTimeField(null=True, blank=True)
 
-    # What the line manager and HR each decided. The first decision also sets
-    # `status`; the other side can still add its approval.
+    # What the line manager and HR each decided. `status` becomes APPROVED once
+    # both have approved, and REJECTED as soon as one rejects.
     manager_status = models.CharField(max_length=20, choices=Status.choices, default=Status.PENDING)
     manager_reviewed_by_id = models.IntegerField(null=True, blank=True)
     manager_reviewed_at = models.DateTimeField(null=True, blank=True)

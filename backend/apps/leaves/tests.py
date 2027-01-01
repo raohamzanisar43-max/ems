@@ -42,6 +42,11 @@ class LeaveTestCase(APITestCase):
         self.client.force_authenticate(user)
         return self.client.post(f"{URL}{leave.id}/review/", {"status": status}, format="json")
 
+    def approve(self, leave):
+        """Both approvals, for someone whose line manager is `lead`."""
+        for user in (self.lead, self.hr):
+            self.assertEqual(self.review(user, leave).status_code, 200)
+
     def rows(self, user):
         self.client.force_authenticate(user)
         return {row["id"]: row for row in self.client.get(URL).data["results"]}
@@ -65,7 +70,12 @@ class ApprovalTests(LeaveTestCase):
             leave = self.leave(employee)
             self.assertTrue(self.rows(self.hr)[leave.id]["can_review"])
             res = self.review(self.hr, leave)
-            self.assertEqual((res.status_code, res.data["reviewed_by_username"]), (200, "hr"))
+            self.assertEqual((res.status_code, res.data["approvals"]["hr"]["by"]), (200, "hr"))
+            # Only ali and sara have a line manager, who still has to approve.
+            waiting = employee in (self.ali, self.sara)
+            self.assertEqual(
+                (res.data["status"], res.data["waiting_for"]),
+                ("PENDING", ["manager"]) if waiting else ("APPROVED", []), employee.username)
 
     def test_line_manager_approves_only_their_own_people(self):
         ali, sara, other = (self.leave(e) for e in (self.ali, self.sara, self.other))
@@ -82,12 +92,17 @@ class ApprovalTests(LeaveTestCase):
         leave = self.leave(self.sara)
         self.assertEqual(self.review(self.lead, leave).status_code, 200)
 
-    def test_first_decision_stands(self):
+    def test_one_rejection_is_enough(self):
         leave = self.leave(self.ali)
         self.assertEqual(self.review(self.lead, leave, "REJECTED").status_code, 200)
         self.assertEqual(self.review(self.hr, leave).status_code, 400)
         leave.refresh_from_db()
         self.assertEqual((leave.status, leave.reviewed_by_id), ("REJECTED", self.lead.id))
+        # Also after the other side approved.
+        leave = self.leave(self.ali)
+        self.assertEqual(self.review(self.hr, leave).status_code, 200)
+        res = self.review(self.lead, leave, "REJECTED")
+        self.assertEqual((res.data["status"], res.data["waiting_for"]), ("REJECTED", []))
 
     def approvals(self, user, leave):
         row = self.rows(user)[leave.id]
@@ -105,18 +120,57 @@ class ApprovalTests(LeaveTestCase):
             self.assertEqual(self.review(first, leave).status_code, 200)
             for viewer in (self.lead, self.hr, self.ali):
                 self.assertEqual(self.approvals(viewer, leave), after_first)
-            self.assertFalse(self.rows(first)[leave.id]["can_add_approval"])
+            self.assertFalse(self.rows(first)[leave.id]["can_review"])
+            self.assertEqual(self.review(first, leave).status_code, 400)
             row = self.rows(second)[leave.id]
-            self.assertEqual((row["status"], row["can_review"], row["can_add_approval"]), ("APPROVED", False, True))
+            self.assertEqual((row["status"], row["can_review"], row["can_add_approval"]), ("PENDING", True, False))
+            self.assertEqual(row["waiting_for"], ["hr" if second == self.hr else "manager"])
             self.assertEqual(row["approvals"]["manager"]["line_managers"], ["lead"])
 
-            # The other side can add its approval, but not undo the first one.
-            self.assertEqual(self.review(second, leave, "REJECTED").status_code, 400)
-            self.assertEqual(self.review(second, leave).status_code, 200)
+            # Approved only now that both have.
+            self.assertEqual(self.review(second, leave).data["status"], "APPROVED")
             self.assertEqual(self.approvals(self.ali, leave), (("APPROVED", "lead"), ("APPROVED", "hr")))
             self.assertEqual(self.review(second, leave).status_code, 400)
             leave.refresh_from_db()
-            self.assertEqual((leave.status, leave.reviewed_by_id), ("APPROVED", first.id))
+            self.assertEqual((leave.status, leave.reviewed_by_id), ("APPROVED", second.id))
+
+    def test_leave_approved_by_one_side_before_both_were_needed(self):
+        leave = self.leave(self.ali, status="APPROVED")
+        LeaveRequest.objects.filter(id=leave.id).update(hr_status="APPROVED", hr_reviewed_by_id=self.hr.id)
+        row = self.rows(self.lead)[leave.id]
+        self.assertEqual((row["can_review"], row["can_add_approval"], row["waiting_for"]), (False, True, []))
+        self.assertEqual(self.review(self.lead, leave, "REJECTED").status_code, 400)
+        self.assertEqual(self.review(self.lead, leave).data["status"], "APPROVED")
+
+    def test_employee_cannot_change_it_after_one_approval(self):
+        leave = self.leave(self.ali)
+        self.review(self.lead, leave)
+        self.client.force_authenticate(self.ali)
+        url = f"{URL}{leave.id}/"
+        self.assertEqual(self.client.patch(
+            url, {"leave_type": "SICK", "end_date": "2026-01-13"}, format="json").status_code, 403)
+        self.assertEqual(self.client.delete(url).status_code, 403)
+
+    def test_hr_completes_it_when_the_line_manager_is_gone(self):
+        leave = self.leave(self.sara)
+        self.review(self.hr, leave)
+        User.objects.filter(id__in=(self.manager.id, self.lead.id)).update(is_active=False)
+        self.assertTrue(self.rows(self.hr2)[leave.id]["can_review"])
+        self.assertEqual(self.review(self.hr2, leave).data["status"], "APPROVED")
+
+    def test_the_only_hr_person_gets_both_approvals_from_the_coo(self):
+        coo = User.objects.create(username="coo", role="COO")
+        User.objects.filter(id=self.hr2.id).update(is_active=False)
+        User.objects.filter(id=self.hr.id).update(reporting_manager=coo)
+        self.assertEqual(self.review(coo, self.leave(self.hr)).data["status"], "APPROVED")
+
+    def test_both_review_notes_are_kept(self):
+        leave = self.leave(self.ali)
+        for user, note in ((self.lead, "ok"), (self.hr, "hand over first")):
+            self.client.force_authenticate(user)
+            res = self.client.post(
+                f"{URL}{leave.id}/review/", {"status": "APPROVED", "review_comment": note}, format="json")
+        self.assertEqual(res.data["review_comment"], "ok; hand over first")
 
     def test_each_side_is_told_what_the_other_decided(self):
         def told():
@@ -125,14 +179,20 @@ class ApprovalTests(LeaveTestCase):
             Notification.objects.all().delete()
             return result
 
+        def employee_told():
+            return Notification.objects.filter(recipient_id=self.ali.id).latest("id").message
+
         leave = self.leave(self.ali)
         self.review(self.lead, leave)
+        self.assertIn("approved by @lead. It still needs approval from HR.", employee_told())
+        self.assertIn("needs your approval", Notification.objects.get(recipient_id=self.hr.id).message)
         by_lead = "Line manager @lead approved ali's casual leave"
         self.assertEqual(told(), {
             (self.ali.id, "Your casual leave"), (self.hr.id, by_lead), (self.hr2.id, by_lead)})
-        # The employee is told once, when the leave is decided.
         self.review(self.hr, leave)
-        self.assertEqual(told(), {(self.lead.id, "HR @hr approved ali's casual leave")})
+        self.assertIn("approved by @hr and is now fully approved.", employee_told())
+        self.assertEqual(told(), {
+            (self.ali.id, "Your casual leave"), (self.lead.id, "HR @hr approved ali's casual leave")})
 
     def test_whose_side_a_reviewer_is_on(self):
         coo = User.objects.create(username="coo", role="COO")
@@ -205,7 +265,7 @@ class PaidLeaveTests(LeaveTestCase):
         first = self.leave(self.ali, "2026-01-20", status="APPROVED")
         earlier_dates = self.leave(self.ali, "2026-01-05")
         self.assertEqual(self.split(earlier_dates), (0, 1))
-        self.review(self.hr, earlier_dates)
+        self.approve(earlier_dates)
         # The leave approved first keeps the paid day.
         self.assertEqual(self.split(first), (1, 0))
         self.assertEqual(self.split(earlier_dates), (0, 1))
@@ -235,7 +295,7 @@ class PaidLeaveTests(LeaveTestCase):
                 self.assertEqual(self.split(last), (1, 2))
                 row = self.rows(self.lead)[last.id]
                 self.assertEqual((row["balance"]["taken"], row["balance"]["remaining"]), (days, 1))
-                self.review(self.hr, last)
+                self.approve(last)
                 self.assertEqual(self.split(last), (1, 2))
                 self.assertEqual(self.split(
                     self.leave(self.ali, "2026-06-01", leave_type=leave_type)), (0, 1))
@@ -389,7 +449,7 @@ class ShortLeaveTests(LeaveTestCase):
     def test_does_not_count_as_a_leave_day(self):
         res = self.apply()
         self.assertEqual((res.data["paid_days"], res.data["unpaid_days"]), (0, 0))
-        self.review(self.hr, LeaveRequest.objects.get(id=res.data["id"]))
+        self.approve(LeaveRequest.objects.get(id=res.data["id"]))
         casual = self.leave(self.ali)
         self.assertEqual(self.rows(self.hr)[casual.id]["paid_days"], 1)
 
@@ -434,6 +494,8 @@ class AttendanceTests(LeaveTestCase):
         leave = self.leave(self.ali, "2026-01-09", "2026-01-13", leave_type="SICK")
         self.assertEqual(self.status(), "ABSENT")
         self.review(self.lead, leave)
+        self.assertEqual([self.status(12), self.status(13)], ["ABSENT", None])  # HR has not approved yet
+        self.review(self.hr, leave)
         self.assertEqual([self.status(d) for d in (8, 9, 10, 11, 12, 13, 14)],
                          [None, "LEAVE", None, None, "LEAVE", "LEAVE", None])
 
@@ -443,14 +505,14 @@ class AttendanceTests(LeaveTestCase):
         self.assertEqual([self.status(12), self.status(13)], ["ABSENT", None])
 
     def test_coming_in_on_a_leave_day_is_present(self):
-        self.review(self.hr, self.leave(self.ali))
+        self.approve(self.leave(self.ali))
         self.assertEqual(self.attend("check_out", 9).status_code, 400)
         res = self.attend("check_in", 11)
         self.assertEqual((res.status_code, res.data["status"]), (200, "PRESENT"))
         self.assertIsNotNone(res.data["check_in"])
 
     def test_short_leave_is_never_late_or_absent(self):
-        self.review(self.hr, self.short())
+        self.approve(self.short())
         self.assertEqual(self.status(), "SHORT_LEAVE")
         res = self.attend("check_in", 11)
         self.assertEqual((res.status_code, res.data["status"]), (200, "SHORT_LEAVE"))
@@ -461,16 +523,16 @@ class AttendanceTests(LeaveTestCase):
         self.assertEqual(self.attend("check_in", 11).data["status"], "LATE")
         leave = self.short()
         self.assertEqual(self.status(), "LATE")
-        self.review(self.hr, leave)
+        self.approve(leave)
         self.assertEqual(self.status(), "SHORT_LEAVE")
 
     def test_half_day_stays_half_day(self):
         self.record("HALF_DAY")
-        self.review(self.hr, self.short())
+        self.approve(self.short())
         self.assertEqual(self.status(), "HALF_DAY")
 
     def test_marking_absent_on_an_approved_leave_shows_leave(self):
-        self.review(self.hr, self.leave(self.ali))
+        self.approve(self.leave(self.ali))
         row = Attendance.objects.get(employee_id=self.ali.id)
         self.client.force_authenticate(self.hr)
         res = self.client.patch(f"/api/attendance/attendance/{row.id}/", {"status": "ABSENT"}, format="json")
@@ -479,7 +541,7 @@ class AttendanceTests(LeaveTestCase):
     def test_changing_or_deleting_an_approved_leave(self):
         admin = User.objects.create(username="boss", role="ADMIN", is_superuser=True)
         full = self.leave(self.ali, "2026-01-12", "2026-01-13", leave_type="SICK")
-        self.review(self.hr, full)
+        self.approve(full)
         self.client.force_authenticate(admin)
         res = self.client.patch(f"{URL}{full.id}/", {"start_date": "2026-01-13", "end_date": "2026-01-14"}, format="json")
         self.assertEqual(res.status_code, 200)
@@ -489,7 +551,7 @@ class AttendanceTests(LeaveTestCase):
         # Without the short leave an 11:00 arrival is late again.
         self.record("LATE")
         short = self.short()
-        self.review(self.hr, short)
+        self.approve(short)
         self.client.force_authenticate(admin)
         self.client.delete(f"{URL}{short.id}/")
         self.assertEqual(self.status(), "LATE")
