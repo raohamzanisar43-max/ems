@@ -1,6 +1,6 @@
 import csv
 import os
-from datetime import datetime, time as dt_time
+from datetime import datetime
 
 from django.db.models import CharField, F, OuterRef, Subquery, Value
 from django.db.models.functions import Coalesce, Concat, NullIf, Trim
@@ -10,19 +10,19 @@ from rest_framework import viewsets, permissions
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
+from apps.common.permissions import own_or_department
+from . import leave_days
+from .filters import AttendanceFilter
+from .missing import missing_rows
 from .models import Attendance
+from .office_network import require_office_network
 from .permissions import CanManageAttendance
 from .serializers import AttendanceSerializer
-
-
-# Shift starts at 10:00 AM; employees are marked Late only after the 10:30 AM
-# grace period (office local time, see TIME_ZONE in settings).
-SHIFT_START = dt_time(10, 0)
-LATE_AFTER = dt_time(10, 30)
+from .shift import SHIFT_START, arrival_status, worked_full_day
 
 
 def can_authorize_attendance(user):
-    """Manual attendance authorization is limited to named accounts only
+    """Manual attendance authorization is limited to the COO and named accounts
     (ATTENDANCE_AUTHORIZER_USERNAMES, default: superAdmin) — not to every
     admin/superuser, since the shared admin login is used by several people."""
     allowed = {
@@ -30,57 +30,21 @@ def can_authorize_attendance(user):
         for u in os.getenv("ATTENDANCE_AUTHORIZER_USERNAMES", "superAdmin").split(",")
         if u.strip()
     }
-    return user.is_authenticated and user.username.lower() in allowed
-
-
-def get_client_ip(request):
-    x_forwarded_for = request.META.get('HTTP_X_FORWARDED_FOR')
-    if x_forwarded_for:
-        ip = x_forwarded_for.split(',')[0].strip()
-    else:
-        ip = request.META.get('REMOTE_ADDR', '').strip()
-    return ip
-
-
-def verify_office_wifi(request):
-    from apps.users.models import CompanyProfile
-    profile = CompanyProfile.objects.filter(pk=1).first()
-    if not profile or not profile.wifi_restriction_enabled:
-        return
-
-    allowed_ips = [ip.strip() for ip in (profile.allowed_wifi_ips or "").split(",") if ip.strip()]
-    if not allowed_ips:
-        return
-
-    client_ip = get_client_ip(request)
-    is_allowed = False
-    for allowed in allowed_ips:
-        if client_ip == allowed:
-            is_allowed = True
-            break
-        if allowed in ("127.0.0.1", "localhost", "::1") and client_ip in ("127.0.0.1", "localhost", "::1"):
-            is_allowed = True
-            break
-        if allowed.endswith(".") and client_ip.startswith(allowed):
-            is_allowed = True
-            break
-
-    if not is_allowed:
-        from rest_framework.exceptions import PermissionDenied
-        raise PermissionDenied(
-            f"Check-in denied: You must be connected to the Office Wi-Fi network. (Your IP: {client_ip})"
-        )
+    return user.is_authenticated and (user.role == "COO" or user.username.lower() in allowed)
 
 
 class AttendanceViewSet(viewsets.ModelViewSet):
     """
-    - CEO/HR/CTO: see attendance across all departments.
+    - CEO/HR: see attendance across all departments.
+    - CTO: see attendance for the Development department only.
+    - Business Head: see attendance for Sales and Marketing only.
     - Team Lead: see attendance for own department only.
     - Employee: see + mark only their own attendance (via check_in/check_out —
       direct create/update/destroy of an attendance record is manager-only).
     """
     serializer_class = AttendanceSerializer
     permission_classes = [permissions.IsAuthenticated, CanManageAttendance]
+    filterset_class = AttendanceFilter
 
     def _annotate_and_order(self, qs):
         """Attach a display-ready department name + employee name (both derived
@@ -112,14 +76,49 @@ class AttendanceViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        qs = Attendance.objects.all()
-        if user.can_see_all_departments:
-            pass
-        elif user.is_team_lead:
-            qs = qs.filter(department_id=user.department_id)
-        else:
-            qs = qs.filter(employee_id=user.id)
+        # Approved leaves add rows for coming days; those are not attendance yet.
+        qs = Attendance.objects.filter(date__lte=timezone.localdate())
+        if not self._sees_everyone(user):
+            qs = own_or_department(qs, user, "employee_id")
         return self._annotate_and_order(qs)
+
+    @staticmethod
+    def _sees_everyone(user):
+        return user.can_see_all_departments or user.has_grant("can_manage_employees")
+
+    def _missing_rows(self):
+        """With ?missing=, the people without a record, under the same filters
+        as the stored rows (already checked by AttendanceFilter)."""
+        params = self.request.query_params
+        if not params.get("missing"):
+            return []
+        if not (params.get("date_from") and params.get("date_to")):
+            raise ValidationError({"missing": "Give date_from and date_to as well."})
+        from apps.users.models import User
+        user = self.request.user
+        people = User.objects.all()
+        if not self._sees_everyone(user):
+            people = own_or_department(people, user, "id")
+        if params.get("employee_id"):
+            people = people.filter(id=params["employee_id"])
+        if params.get("department"):
+            people = people.filter(department_id=params["department"])
+        first, last = (datetime.strptime(params[key], "%Y-%m-%d").date() for key in ("date_from", "date_to"))
+        rows = missing_rows(people, first, last)
+        search = params.get("search", "").strip().lower()
+        return [
+            row for row in rows
+            if search in row.employee_display_name.lower() or search in row.employee_username.lower()
+        ]
+
+    def list(self, request, *args, **kwargs):
+        rows = self.filter_queryset(self.get_queryset())
+        missing = self._missing_rows()
+        if missing:
+            rows = sorted([*rows, *missing], key=lambda r: (r.employee_display_name.lower(), r.employee_id))
+            rows.sort(key=lambda r: r.date, reverse=True)
+        page = self.paginate_queryset(rows)
+        return self.get_paginated_response(self.get_serializer(page, many=True).data)
 
     def _resolve_target(self, requester, employee_id):
         from apps.users.models import User
@@ -128,13 +127,14 @@ class AttendanceViewSet(viewsets.ModelViewSet):
         target = User.objects.filter(id=employee_id).first()
         if target is None:
             raise ValidationError({"employee_id": "No employee exists with this employee_id."})
-        if requester.is_team_lead and not requester.can_see_all_departments and target.department_id != requester.department_id:
+        if requester.is_department_manager and not requester.manages_all("can_manage_employees") and not requester.manages_department(target.department_id):
             raise ValidationError({"employee_id": "You can only manage attendance within your own department."})
         return target
 
     def perform_create(self, serializer):
         target = self._resolve_target(self.request.user, serializer.validated_data.get("employee_id"))
-        serializer.save(employee_id=target.id, employee_username=target.username, department_id=target.department_id)
+        row = serializer.save(employee_id=target.id, employee_username=target.username, department_id=target.department_id)
+        self._apply_leave(row)
 
     def perform_update(self, serializer):
         instance = serializer.instance
@@ -144,18 +144,24 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             serializer.save(employee_id=target.id, employee_username=target.username, department_id=target.department_id)
         else:
             serializer.save()
+        self._apply_leave(serializer.instance)
+
+    @staticmethod
+    def _apply_leave(row):
+        """An approved leave decides the day's status, not whoever marked it."""
+        leave_days.refresh(row.employee_id, [row.date])
+        row.refresh_from_db()
 
     @action(detail=False, methods=["post"])
     def check_in(self, request):
-        verify_office_wifi(request)
+        require_office_network(request)
         user = request.user
         now = timezone.now()
-        local_time = timezone.localtime(now)
-        status_value = Attendance.Status.LATE if local_time.time() > LATE_AFTER else Attendance.Status.PRESENT
+        status_value = arrival_status(now)
 
         obj, created = Attendance.objects.get_or_create(
             employee_id=user.id,
-            date=local_time.date(),
+            date=timezone.localtime(now).date(),
             defaults={
                 "employee_username": user.username,
                 "department_id": user.department_id,
@@ -164,7 +170,11 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             },
         )
 
-        if not created:
+        if not created and obj.check_in is None:
+            # The day was already marked (approved leave, absent) before arrival.
+            obj.check_in, obj.check_out, obj.status = now, None, status_value
+            obj.save(update_fields=["check_in", "check_out", "status"])
+        elif not created:
             # The dashboard toggle is reversible: if the employee checked out
             # earlier today and switches the toggle back ON, reopen the same
             # attendance record instead of creating a second row (the model
@@ -183,15 +193,16 @@ class AttendanceViewSet(viewsets.ModelViewSet):
                 status=400,
             )
 
+        self._apply_leave(obj)
         return Response(AttendanceSerializer(obj).data)
 
     @action(detail=False, methods=["post"])
     def mark_present(self, request):
-        """Super-admin only. Mark attendance for an employee at any time of day
+        """Super admin and COO only. Mark attendance for an employee at any time of day
         (e.g. they forgot to check in). Creates the day's record or corrects
         an existing one, and records who did it and why. Body: employee_id,
         reason (required), date (optional, YYYY-MM-DD, default today),
-        check_in_time (optional HH:MM, default 10:00 shift start; may not be
+        check_in_time (optional HH:MM, default 9:30 shift start; may not be
         in the future), status (optional PRESENT/LATE/HALF_DAY, default
         PRESENT)."""
         admin = request.user
@@ -242,14 +253,16 @@ class AttendanceViewSet(viewsets.ModelViewSet):
                 "marked_at": timezone.now(),
             },
         )
+        self._apply_leave(obj)
         return Response(AttendanceSerializer(obj).data)
 
     @action(detail=False, methods=["post"])
     def check_out(self, request):
-        verify_office_wifi(request)
+        require_office_network(request)
         user = request.user
         try:
-            obj = Attendance.objects.get(employee_id=user.id, date=timezone.localdate())
+            obj = Attendance.objects.get(
+                employee_id=user.id, date=timezone.localdate(), check_in__isnull=False)
         except Attendance.DoesNotExist:
             return Response({"detail": "No check-in found for today."}, status=400)
 
@@ -263,22 +276,27 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             )
 
         obj.check_out = timezone.now()
+        if obj.status == Attendance.Status.LATE and worked_full_day(obj.check_in, obj.check_out):
+            obj.status = Attendance.Status.PRESENT
         obj.save()
         return Response(AttendanceSerializer(obj).data)
 
     @action(detail=False, methods=["get"])
     def export_csv(self, request):
-        """A month's attendance as a CSV download, grouped for readability
+        """A period's attendance as a CSV download, grouped for readability
         rather than just date-sorted:
           - Team Lead (and anyone else scoped to a single department, or an
             employee downloading only their own rows): one employee's full
             month, in date order, then the next employee — alphabetically.
-          - Anyone who can see all departments (CEO/HR/Admin/CTO): one
+          - Anyone who can see all departments (CEO/HR/Admin), or several (Business Head): one
             department's employees (each employee's full month together),
             then the next department — alphabetically, department by
             department.
         Defaults to the current calendar month; pass ?year=YYYY&month=M to
-        export a different one, and ?employee_id=ID to scope the export to
+        export a different one, or ?date_from=YYYY-MM-DD&date_to=YYYY-MM-DD for
+        any range of days (?department=ID and ?search=NAME narrow it down, see
+        AttendanceFilter; ?missing=include adds people without a record),
+        and ?employee_id=ID to scope the export to
         a single employee (still subject to the normal department/self
         scoping above — a Team Lead can't pass another department's id).
         Check-in/out are local time, split into a clear date + time,
@@ -297,7 +315,14 @@ class AttendanceViewSet(viewsets.ModelViewSet):
         if raw_month and raw_month.isdigit() and 1 <= int(raw_month) <= 12:
             month = int(raw_month)
 
-        queryset = queryset.filter(date__year=year, date__month=month)
+        # Already applied by AttendanceFilter, which also rejects invalid dates.
+        first, last = request.query_params.get("date_from"), request.query_params.get("date_to")
+        single_day = bool(first) and first == last
+        if first or last:
+            period = first if single_day else f"{first or 'start'}_to_{last or today_local}"
+        else:
+            queryset = queryset.filter(date__year=year, date__month=month)
+            period = f"{year:04d}-{month:02d}"
 
         raw_employee_id = request.query_params.get("employee_id")
         filename_suffix = ""
@@ -307,7 +332,8 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             if username:
                 filename_suffix = f"_{username}"
 
-        if user.can_see_all_departments:
+        several_departments = self._sees_everyone(user) or user.is_business_head
+        if several_departments:
             queryset = queryset.order_by("department_name", "employee_display_name", "date")
 
             def group_key(record):
@@ -318,11 +344,18 @@ class AttendanceViewSet(viewsets.ModelViewSet):
             def group_key(record):
                 return record.employee_id
 
+        records = list(queryset)
+        missing = self._missing_rows()
+        if missing:
+            records = sorted([*records, *missing], key=lambda r: (
+                r.department_name.lower() if several_departments else "",
+                r.employee_display_name.lower(), r.employee_id, r.date))
+
         response = HttpResponse(content_type="text/csv; charset=utf-8")
         # UTF-8 BOM so Excel reads the file as UTF-8 (otherwise "—" shows as "â€”").
         response.write("﻿")
         response["Content-Disposition"] = (
-            f'attachment; filename="attendance_{year:04d}-{month:02d}{filename_suffix}.csv"'
+            f'attachment; filename="attendance_{period}{filename_suffix}.csv"'
         )
         writer = csv.writer(response)
         writer.writerow(
@@ -331,9 +364,10 @@ class AttendanceViewSet(viewsets.ModelViewSet):
 
         sentinel = object()
         previous_key = sentinel
-        for record in queryset:
+        for record in records:
             key = group_key(record)
-            if previous_key is not sentinel and key != previous_key:
+            # One day has one row per employee: nothing to group.
+            if previous_key is not sentinel and key != previous_key and not single_day:
                 writer.writerow([])
             previous_key = key
 
@@ -355,7 +389,7 @@ class AttendanceViewSet(viewsets.ModelViewSet):
                 check_in_local.strftime("%I:%M %p") if check_in_local else "—",
                 check_out_local.strftime("%I:%M %p") if check_out_local else "—",
                 hours or "—",
-                record.get_location_display(),
-                record.get_status_display(),
+                record.get_location_display() if check_in_local else "—",
+                record.status_label,
             ])
         return response

@@ -1,6 +1,7 @@
 from rest_framework import viewsets, permissions
 from rest_framework.exceptions import ValidationError
 
+from apps.common.permissions import own_or_department
 from .models import EmployeeProfile
 from .serializers import EmployeeProfileSerializer
 
@@ -27,6 +28,15 @@ class CanManageEmployeeProfile(permissions.BasePermission):
 
         return True
 
+    def has_object_permission(self, request, view, obj):
+        user = request.user
+
+        return (
+            request.method in permissions.SAFE_METHODS
+            or user.manages_all("can_manage_employees")
+            or user.manages_department(obj.department_id)
+        )
+
 
 class EmployeeProfileViewSet(viewsets.ModelViewSet):
     serializer_class = EmployeeProfileSerializer
@@ -41,17 +51,10 @@ class EmployeeProfileViewSet(viewsets.ModelViewSet):
 
         queryset = EmployeeProfile.objects.all()
 
-        if user.can_see_all_departments:
+        if user.can_see_all_departments or user.has_grant("can_manage_employees"):
             return queryset
 
-        if user.is_team_lead:
-            return queryset.filter(
-                department_id=user.department_id
-            )
-
-        return queryset.filter(
-            user_id=user.id
-        )
+        return own_or_department(queryset, user, "user_id")
 
     def _target_user(self, user_id):
         from apps.users.models import User
@@ -72,8 +75,8 @@ class EmployeeProfileViewSet(viewsets.ModelViewSet):
                 "user_id": "No employee exists with this user_id."
             })
 
-        if requester.is_team_lead and not requester.can_see_all_departments:
-            if target.department_id != requester.department_id:
+        if requester.is_department_manager and not requester.manages_all("can_manage_employees"):
+            if not requester.manages_department(target.department_id):
                 raise ValidationError({
                     "user_id": (
                         "You can only create profiles within "
@@ -87,20 +90,7 @@ class EmployeeProfileViewSet(viewsets.ModelViewSet):
         )
 
     def perform_update(self, serializer):
-        requester = self.request.user
         instance = serializer.instance
-
-        if (
-            requester.is_team_lead
-            and not requester.can_see_all_departments
-        ):
-            if instance.department_id != requester.department_id:
-                raise ValidationError({
-                    "detail": (
-                        "You can only edit profiles within "
-                        "your own department."
-                    )
-                })
 
         serializer.save(
             department_id=instance.department_id,

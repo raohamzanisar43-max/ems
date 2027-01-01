@@ -4,14 +4,27 @@ from .models import Conversation, Message
 from .serializers import ConversationSerializer, MessageSerializer
 
 
+def is_participant(user, conversation):
+    return user.id in (conversation.participant_ids or [])
+
+
+class ChatWritePermission(permissions.BasePermission):
+    """Operation managers can read every conversation but only write in their own."""
+    def has_object_permission(self, request, view, obj):
+        if request.method in permissions.SAFE_METHODS or not request.user.is_view_only_manager:
+            return True
+        return is_participant(request.user, getattr(obj, "conversation", obj))
+
+
 class ConversationViewSet(viewsets.ModelViewSet):
     serializer_class = ConversationSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, ChatWritePermission]
 
     def get_queryset(self):
         qs = Conversation.objects.all()
         user = self.request.user
-        if user.can_see_all_departments:
+        # By role only: being given "see all departments" doesn't open private chats.
+        if user.sees_all_by_role:
             return qs
         # Must stay a real QuerySet (not a Python list) so DRF's get_object()
         # can still .get() a single conversation for retrieve/update/destroy.
@@ -31,7 +44,7 @@ class ConversationViewSet(viewsets.ModelViewSet):
 
 class MessageViewSet(viewsets.ModelViewSet):
     serializer_class = MessageSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    permission_classes = [permissions.IsAuthenticated, ChatWritePermission]
 
     def get_queryset(self):
         qs = Message.objects.select_related("conversation")
@@ -39,7 +52,7 @@ class MessageViewSet(viewsets.ModelViewSet):
         if conversation_id:
             qs = qs.filter(conversation_id=conversation_id)
         user = self.request.user
-        if user.can_see_all_departments:
+        if user.sees_all_by_role:
             return qs
         visible_ids = [m.id for m in qs if user.id in (m.conversation.participant_ids or [])]
         return qs.filter(id__in=visible_ids)
@@ -47,6 +60,6 @@ class MessageViewSet(viewsets.ModelViewSet):
     def perform_create(self, serializer):
         user = self.request.user
         conversation = serializer.validated_data["conversation"]
-        if not user.can_see_all_departments and user.id not in (conversation.participant_ids or []):
+        if not user.can_manage_all_departments and not is_participant(user, conversation):
             raise PermissionDenied("You're not a participant in this conversation.")
         serializer.save(sender_id=user.id, sender_username=user.username)

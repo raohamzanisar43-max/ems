@@ -37,8 +37,11 @@ const STATUS_STYLES = {
   REVIEWED: "bg-mint/15 text-mint border-mint/30",
   PRESENT: "bg-mint/15 text-mint border-mint/30",
   ABSENT: "bg-rose/15 text-rose border-rose/30",
+  NOT_CHECKED_IN: "bg-rose/15 text-rose border-rose/30",
   LATE: "bg-amber/15 text-amber border-amber/30",
   HALF_DAY: "bg-signal/15 text-signal border-signal/30",
+  SHORT_LEAVE: "bg-purple/15 text-purple border-purple/30",
+  LEAVE: "bg-panel2 text-ink border-line",
   APPROVED: "bg-mint/15 text-mint border-mint/30",
   REJECTED: "bg-rose/15 text-rose border-rose/30",
 };
@@ -51,8 +54,11 @@ const STATUS_LABELS = {
   REVIEWED: "Reviewed",
   PRESENT: "Present",
   ABSENT: "Absent",
+  NOT_CHECKED_IN: "Not checked in",
   LATE: "Late",
   HALF_DAY: "Half day",
+  SHORT_LEAVE: "Short",
+  LEAVE: "Leave",
   APPROVED: "Approved",
   REJECTED: "Rejected",
 };

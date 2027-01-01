@@ -6,8 +6,9 @@ from rest_framework.decorators import action
 from .models import User, Department, CustomRole, CompanyProfile
 from .serializers import (
     UserListSerializer, UserCreateSerializer, DepartmentSerializer,
-    CustomRoleSerializer, CompanyProfileSerializer,
+    CustomRoleSerializer, CompanyProfileSerializer, EmployeeDirectorySerializer,
 )
+from apps.common.permissions import own_or_department
 from .signals import send_credentials_email
 from apps.attendance.models import Attendance
 from apps.tasks.models import Task
@@ -33,10 +34,53 @@ class IsHRorAdmin(permissions.BasePermission):
         return u.is_authenticated and (u.is_admin or u.is_hr)
 
 
+class DepartmentPermission(IsHRorCEO):
+    """Everyone who sees several departments can read the list (dashboards and
+    filters need it); the CTO can't change it, as some access is tied to
+    department codes."""
+    def has_permission(self, request, view):
+        u = request.user
+        if u.is_authenticated and request.method in permissions.SAFE_METHODS and (
+            u.can_see_all_departments or u.is_business_head or u.has_grant("can_manage_employees")
+        ):
+            return True
+        if u.is_authenticated and u.is_cto:
+            return request.method in permissions.SAFE_METHODS
+        return super().has_permission(request, view)
+
+
+class CanCreateEmployeeAccount(IsHRorAdmin):
+    def has_permission(self, request, view):
+        return super().has_permission(request, view) or request.user.has_grant("can_manage_employees")
+
+
+class ManagesAllDepartments(permissions.BasePermission):
+    def has_permission(self, request, view):
+        return request.user.can_manage_all_departments
+
+
+class CanEditEmployeeAccount(permissions.BasePermission):
+    """Operation managers, business heads and the CTO have a read-only view of
+    employee accounts, unless they were given "manage employees"."""
+    def has_permission(self, request, view):
+        u = request.user
+        if u.is_view_only_manager or u.is_business_head or u.is_cto:
+            return u.has_grant("can_manage_employees")
+        return True
+
+    def has_object_permission(self, request, view, obj):
+        u = request.user
+        return (
+            u.manages_all("can_manage_employees")
+            or obj.id == u.id
+            or u.manages_department(obj.department_id)
+        )
+
+
 class DepartmentViewSet(viewsets.ModelViewSet):
     queryset = Department.objects.all()
     serializer_class = DepartmentSerializer
-    permission_classes = [IsHRorCEO]
+    permission_classes = [DepartmentPermission]
 
 
 class CustomRoleViewSet(viewsets.ModelViewSet):
@@ -47,34 +91,36 @@ class CustomRoleViewSet(viewsets.ModelViewSet):
 
 
 class CompanyProfileView(generics.RetrieveUpdateAPIView):
-    """Singleton company profile shown on the Settings page. HR/Admin/CEO/CTO."""
+    """Singleton company profile, including the office network for attendance.
+    HR/Admin/CEO/CTO can read it, only HR/Admin can change it."""
     serializer_class = CompanyProfileSerializer
-    permission_classes = [IsHRorCEO]
+
+    def get_permissions(self):
+        return [IsHRorCEO() if self.request.method in permissions.SAFE_METHODS else IsHRorAdmin()]
 
     def get_object(self):
-        obj, created = CompanyProfile.objects.get_or_create(pk=1)
-        if created or not obj.allowed_wifi_ips:
-            obj.allowed_wifi_ips = "182.191.93.131, 192.168.20.210, 192.168.20.1, 26.251.229.52, 127.0.0.1, ::1"
-            obj.save()
-        return obj
+        return CompanyProfile.objects.get_or_create(pk=1)[0]
 
 
 class UserViewSet(viewsets.ModelViewSet):
     """
-    - HR/CEO/CTO: see, manage, and delete employees according to permissions.
+    - HR/CEO: see, manage, and delete employees according to permissions.
+    - CTO: see the Development department, read-only.
+    - Business Head: see the Sales and Marketing departments, read-only.
+    - Operation Manager: see every employee, read-only.
     - Team Lead: see + create only within own department (Employee role only).
     - Employee: see only own profile.
+    - Given "manage employees": see, edit and add employees, but not delete them
+      or change roles and permissions.
     """
     serializer_class = UserListSerializer
     permission_classes = [permissions.IsAuthenticated]
 
     def get_queryset(self):
         user = self.request.user
-        if user.can_see_all_departments:
+        if user.can_see_all_departments or user.has_grant("can_manage_employees"):
             return User.objects.all()
-        if user.is_team_lead:
-            return User.objects.filter(department=user.department)
-        return User.objects.filter(id=user.id)
+        return own_or_department(User.objects.all(), user, "id")
 
     def get_serializer_class(self):
         if self.action == "create":
@@ -83,9 +129,11 @@ class UserViewSet(viewsets.ModelViewSet):
 
     def get_permissions(self):
         if self.action == "create":
-            return [permissions.IsAuthenticated(), IsHRorAdmin()]
+            return [permissions.IsAuthenticated(), CanCreateEmployeeAccount()]
+        if self.action in ("update", "partial_update"):
+            return [permissions.IsAuthenticated(), CanEditEmployeeAccount()]
         if self.action == "destroy":
-            return [permissions.IsAuthenticated(), IsHRorCEO()]
+            return [permissions.IsAuthenticated(), ManagesAllDepartments()]
         return super().get_permissions()
 
     def create(self, request, *args, **kwargs):
@@ -103,10 +151,12 @@ class UserViewSet(viewsets.ModelViewSet):
         if instance.id == request.user.id:
             return Response({"detail": "You can't delete your own account."}, status=status.HTTP_400_BAD_REQUEST)
 
-        # Safeguard: Prevents CTO/HR from deleting CEO, Admin, or higher level accounts
-        if instance.is_admin or instance.is_ceo or instance.is_cto:
+        # Safeguard: Prevents HR from deleting CEO, COO, CTO, Admin, or higher level accounts
+        if instance.role in (User.Role.ADMIN, User.Role.CEO) and request.user.role != User.Role.ADMIN:
+            return Response({"detail": "Only System Admins can delete Admin and CEO accounts."}, status=status.HTTP_403_FORBIDDEN)
+        if instance.role in (User.Role.COO, User.Role.CTO):
             if not request.user.is_admin:
-                return Response({"detail": "Only System Admins can delete Executive (CEO/CTO/Admin) accounts."}, status=status.HTTP_403_FORBIDDEN)
+                return Response({"detail": "Only the Admin or COO can delete COO and CTO accounts."}, status=status.HTTP_403_FORBIDDEN)
         if instance.is_hr and not (request.user.is_admin or request.user.is_ceo):
             return Response({"detail": "You are not authorized to delete HR accounts."}, status=status.HTTP_403_FORBIDDEN)
 
@@ -129,6 +179,19 @@ class UserViewSet(viewsets.ModelViewSet):
             instance.delete()
 
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=False, methods=["get"])
+    def directory(self, request):
+        """The people the caller can assign tasks to (?for=tasks) or create
+        payslips for (?for=payroll)."""
+        user = request.user
+        if request.query_params.get("for") == "payroll":
+            everyone = user.can_manage_payroll
+        else:
+            everyone = user.manages_all("can_manage_tasks_all")
+        people = User.objects.all() if everyone else own_or_department(User.objects.all(), user, "id")
+        people = people.order_by("first_name", "last_name", "username")
+        return Response(EmployeeDirectorySerializer(people, many=True).data)
 
     @action(detail=False, methods=["get"])
     def me(self, request):

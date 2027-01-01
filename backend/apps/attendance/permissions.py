@@ -12,3 +12,11 @@ class CanManageAttendance(permissions.BasePermission):
         if view.action in ("create", "update", "partial_update", "destroy"):
             return bool(u.can_manage_employees)
         return True
+
+    def has_object_permission(self, request, view, obj):
+        u = request.user
+        return (
+            request.method in permissions.SAFE_METHODS
+            or u.manages_all("can_manage_employees")
+            or u.manages_department(obj.department_id)
+        )

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import api from "../api/client";
 
 /**
@@ -15,12 +15,18 @@ export function usePaginatedList(endpoint, errorMessage = "Couldn't load that da
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
+  // A slow answer to an older request must not replace a newer one.
+  const latest = useRef(0);
+
   const goToPage = useCallback(
     async (pageNum = 1) => {
+      latest.current += 1;
+      const request = latest.current;
       setLoading(true);
       setError("");
       try {
         const { data } = await api.get(endpoint, { params: { page: pageNum } });
+        if (request !== latest.current) return;
         const list = Array.isArray(data?.results) ? data.results : (Array.isArray(data) ? data : []);
         setItems(list);
         setCount(typeof data?.count === "number" ? data.count : list.length);
@@ -28,10 +34,11 @@ export function usePaginatedList(endpoint, errorMessage = "Couldn't load that da
         setHasPrevious(Boolean(data?.previous));
         setPage(pageNum);
       } catch {
+        if (request !== latest.current) return;
         setItems([]);
         setError(errorMessage);
       } finally {
-        setLoading(false);
+        if (request === latest.current) setLoading(false);
       }
     },
     [endpoint, errorMessage]

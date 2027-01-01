@@ -33,9 +33,12 @@ class EmployeeProfile(models.Model):
         blank=True,
     )
 
+    # NULL, not "", when there is no code: the column is unique, so only one
+    # profile could ever hold an empty string.
     employee_code = models.CharField(
         max_length=30,
         unique=True,
+        null=True,
         blank=True,
     )
 
@@ -98,6 +101,10 @@ class EmployeeProfile(models.Model):
     updated_at = models.DateTimeField(
         auto_now=True,
     )
+
+    def save(self, *args, **kwargs):
+        self.employee_code = self.employee_code or None
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.username} - {self.designation}"

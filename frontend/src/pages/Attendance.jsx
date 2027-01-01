@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import api from "../api/client";
 import { useAuth } from "../context/useAuth";
-import { PageHeader, Card, StatusPill, EmptyState, Loading, ErrorBanner, Button, Avatar } from "../components/ui";
+import { usePaginatedList } from "../hooks/usePaginatedList";
+import LeaveBalance from "../components/LeaveBalance";
+import { PageHeader, Card, StatusPill, EmptyState, Loading, ErrorBanner, Button, Avatar, Pagination } from "../components/ui";
 
 const ATTENDANCE_STYLES = `
 .attendance-page { width: 100%; }
@@ -64,7 +67,7 @@ const ATTENDANCE_STYLES = `
 .attendance-flip-card:hover .attendance-flip-face { border-color: rgba(0,71,140,.3); box-shadow: 0 10px 30px -5px rgba(0,0,0,.1); }
 .attendance-flip-back { transform: rotateY(180deg); }
 .attendance-tile-icon { color: #00478c; font-size: 31px; line-height: 1; margin-bottom: 18px; }
-.attendance-tile-label { margin: 0; color: #414752; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.attendance-tile-label { margin: 0; color: #414752; font-size: 12px; line-height: 16px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; text-align: center; }
 .attendance-tile-value { color: #171c1f; font-size: 34px; line-height: 1; font-weight: 700; letter-spacing: -.02em; }
 .attendance-tile-hint { margin: 7px 0 0; color: #414752; font-size: 14px; }
 .attendance-filter {
@@ -97,7 +100,10 @@ const STATUS_DOT = {
   PRESENT: "bg-mint",
   LATE: "bg-amber",
   ABSENT: "bg-rose",
+  NOT_CHECKED_IN: "bg-rose",
   HALF_DAY: "bg-signal",
+  SHORT_LEAVE: "bg-purple",
+  LEAVE: "bg-muted",
 };
 
 const WEEKDAY_LABELS = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
@@ -108,16 +114,21 @@ const MONTH_NAMES = [
 const ROLE_LABELS = {
   ADMIN: "Admin",
   CEO: "CEO",
+  COO: "COO",
   CTO: "CTO",
   HR: "HR",
+  OPERATION_MANAGER: "Operation Manager",
+  BUSINESS_HEAD: "Business Head",
+  INFORMATION_SECURITY: "Information Security",
+  PROJECT_MANAGER: "Project Manager",
   FINANCE: "Finance",
   TEAM_LEAD: "Team Lead",
   EMPLOYEE: "Employee",
 };
 
-// Saturday is a working day; Sunday is the only weekly off.
+// Saturday and Sunday are off.
 function isWeeklyOff(date) {
-  return date.getDay() === 0;
+  return [0, 6].includes(date.getDay());
 }
 
 // Local calendar date (toISOString gives the UTC date, which can be a day off).
@@ -195,9 +206,11 @@ function MiniCalendar({ year, month, recordsByDate, onPrev, onNext }) {
                 record?.status === "LATE" ? "bg-amber/10 text-amber border-amber/30" :
                 record?.status === "ABSENT" ? "bg-rose/10 text-rose border-rose/30" :
                 record?.status === "HALF_DAY" ? "bg-signal/10 text-signal border-signal/30" :
+                record?.status === "SHORT_LEAVE" ? "bg-purple/10 text-purple border-purple/30" :
+                record?.status === "LEAVE" ? "bg-panel2 text-ink border-line" :
                 "bg-transparent border-transparent text-muted"
               }`}
-              title={record ? record.status : undefined}
+              title={record?.status_display}
             >
               {day}
             </div>
@@ -210,6 +223,8 @@ function MiniCalendar({ year, month, recordsByDate, onPrev, onNext }) {
         <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-amber"></span>Late</span>
         <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-signal"></span>Half day</span>
         <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-rose"></span>Absent</span>
+        <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-purple"></span>Short</span>
+        <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-muted"></span>Leave</span>
       </div>
     </Card>
   );
@@ -270,22 +285,44 @@ function MyAttendancePanel({ user }) {
   const [viewYear, setViewYear] = useState(() => new Date().getFullYear());
   const [viewMonth, setViewMonth] = useState(() => new Date().getMonth() + 1);
   const [reportFilter, setReportFilter] = useState("last10");
+  const [todayRow, setTodayRow] = useState(null);
+  const [balance, setBalance] = useState(null);
+  const latestLoad = useRef(0);
+  const today = todayStr();
+  const monthParams = {
+    employee_id: user?.id,
+    date_from: isoDate(viewYear, viewMonth, 1),
+    date_to: isoDate(viewYear, viewMonth, new Date(viewYear, viewMonth, 0).getDate()),
+    missing: "include",
+  };
 
   async function load() {
+    const thisLoad = ++latestLoad.current;
     setLoading(true);
     try {
-      const list = await fetchAllPages("/api/attendance/attendance/", { page_size: 200 });
-      setRows(list.filter((r) => r && r.employee_id === user?.id));
+      const [list, now] = await Promise.all([
+        fetchAllPages("/api/attendance/attendance/", monthParams),
+        fetchAllPages("/api/attendance/attendance/", { employee_id: user?.id, date_from: today, date_to: today }),
+      ]);
+      if (thisLoad !== latestLoad.current) return;
+      setRows(list);
+      setTodayRow(now[0] || null);
     } catch {
-      setError("Couldn't load your attendance.");
+      if (thisLoad === latestLoad.current) setError("Couldn't load your attendance.");
     } finally {
-      setLoading(false);
+      if (thisLoad === latestLoad.current) setLoading(false);
     }
   }
 
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, viewYear, viewMonth]);
+
+  useEffect(() => {
+    api.get("/api/leaves/leaves/balance/")
+      .then(({ data }) => setBalance(data))
+      .catch(() => {});
   }, [user?.id]);
 
   const monthPrefix = `${viewYear}-${pad2(viewMonth)}`;
@@ -300,14 +337,16 @@ function MyAttendancePanel({ user }) {
     return map;
   }, [monthRows]);
 
-  const today = todayStr();
-  const todayRow = rows.find((r) => r.date === today) || null;
-  const isCheckedIn = Boolean(todayRow);
+  const isCheckedIn = Boolean(todayRow?.check_in);
   const isCheckedOut = Boolean(todayRow?.check_out);
 
-  const presentCount = monthRows.filter((r) => ["PRESENT", "LATE", "HALF_DAY"].includes(r.status)).length;
+  const presentCount = monthRows.filter((r) => (
+    ["PRESENT", "LATE", "HALF_DAY"].includes(r.status) || (r.status === "SHORT_LEAVE" && r.check_in)
+  )).length;
+  const leaveCount = monthRows.filter((r) => r.status === "LEAVE").length;
   const absentCount = monthRows.filter((r) => r.status === "ABSENT").length;
-  const recordedCount = monthRows.length;
+  // Approved leave, and today before checking in, do not lower the attendance rate.
+  const recordedCount = monthRows.filter((r) => !["LEAVE", "NOT_CHECKED_IN"].includes(r.status)).length;
   const monthlyRate = recordedCount > 0 ? Math.round((presentCount / recordedCount) * 100) : 0;
 
   const withHours = monthRows.filter((r) => r.check_in && r.check_out);
@@ -328,6 +367,7 @@ function MyAttendancePanel({ user }) {
     const out = [];
     for (let day = 1; day <= daysInMonth; day += 1) {
       const dateStr = isoDate(viewYear, viewMonth, day);
+      if (dateStr > today) break;
       const date = new Date(viewYear, viewMonth - 1, day);
       out.push({
         dateStr,
@@ -338,7 +378,7 @@ function MyAttendancePanel({ user }) {
       });
     }
     return out.reverse();
-  }, [viewYear, viewMonth, recordsByDate]);
+  }, [viewYear, viewMonth, recordsByDate, today]);
 
   const reportRows = reportFilter === "last10" ? dailyRows.slice(0, 10) : dailyRows;
 
@@ -384,7 +424,7 @@ function MyAttendancePanel({ user }) {
   async function downloadCsv() {
     try {
       const { data } = await api.get("/api/attendance/attendance/export_csv/", {
-        params: { year: viewYear, month: viewMonth },
+        params: monthParams,
         responseType: "blob",
       });
       const url = window.URL.createObjectURL(new Blob([data], { type: "text/csv" }));
@@ -439,12 +479,22 @@ function MyAttendancePanel({ user }) {
         <Loading />
       ) : (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 attendance-metrics">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 attendance-metrics">
             <StatTile icon="fa-solid fa-percent" label="Monthly Rate" value={`${monthlyRate}%`} />
             <StatTile icon="fa-solid fa-calendar-check" label="Total Present" value={presentCount} hint="Days" />
-            <StatTile icon="fa-solid fa-calendar-xmark" label="Total Leaves" value={absentCount} hint="Days" />
+            <StatTile icon="fa-solid fa-calendar-xmark" label="Total Leaves" value={leaveCount} hint="Days" />
+            <StatTile icon="fa-solid fa-user-xmark" label="Total Absent" value={absentCount} hint="Days" />
             <StatTile icon="fa-solid fa-clock" label="Avg Work Hours" value={avgHoursLabel} hint="Hrs/Day" />
           </div>
+
+          {balance && (
+            <div className="mt-5">
+              <LeaveBalance
+                balance={balance}
+                action={<Link to="/leaves" className="text-xs font-semibold text-signal hover:underline">See my leaves</Link>}
+              />
+            </div>
+          )}
 
           <div className="grid grid-cols-1 xl:grid-cols-[332px_minmax(0,1fr)] gap-6 attendance-lower">
             <MiniCalendar
@@ -512,9 +562,9 @@ function MyAttendancePanel({ user }) {
                           <td className="text-muted whitespace-nowrap">{formatTime(r?.check_in)}</td>
                           <td className="text-muted whitespace-nowrap">{formatTime(r?.check_out)}</td>
                           <td className={`whitespace-nowrap ${r?.hours_worked ? "text-signal font-semibold" : "text-muted"}`}>
-                            {r?.hours_worked || (r?.status === "ABSENT" ? "Leave" : "—")}
+                            {r?.hours_worked || "—"}
                           </td>
-                          <td className="text-muted whitespace-nowrap">{r?.location_display || "—"}</td>
+                          <td className="text-muted whitespace-nowrap">{(r?.check_in && r.location_display) || "—"}</td>
                         </tr>
                       );
                     })}
@@ -547,7 +597,7 @@ function MyAttendancePanel({ user }) {
 function MarkPresentModal({ employee, dateStr, onClose, onDone }) {
   const isToday = dateStr === todayStr();
   const nowHHMM = `${pad2(new Date().getHours())}:${pad2(new Date().getMinutes())}`;
-  const [time, setTime] = useState(isToday && nowHHMM < "10:00" ? nowHHMM : "10:00");
+  const [time, setTime] = useState(isToday && nowHHMM < "09:30" ? nowHHMM : "09:30");
   const [status, setStatus] = useState("PRESENT");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
@@ -607,7 +657,7 @@ function MarkPresentModal({ employee, dateStr, onClose, onDone }) {
         <label className="block text-xs font-medium text-muted">
           Reason (required)
           <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} maxLength={500}
-            placeholder="e.g. Reached the office at 9:55 AM but forgot to check in."
+            placeholder="e.g. Reached the office at 9:25 AM but forgot to check in."
             className="mt-1 w-full rounded-lg border border-line px-3 py-2 text-sm text-ink" />
         </label>
         <div className="flex justify-end gap-2">
@@ -621,8 +671,8 @@ function MarkPresentModal({ employee, dateStr, onClose, onDone }) {
 
 function EmployeeAttendanceDetail({ employee, onBack }) {
   const { user: authUser } = useAuth();
-  // Mirrors ATTENDANCE_AUTHORIZER_USERNAMES on the backend (which is the real gate).
-  const isAdmin = authUser?.username?.toLowerCase() === "superadmin";
+  // Mirrors can_authorize_attendance on the backend (which is the real gate).
+  const isAdmin = authUser?.role === "COO" || authUser?.username?.toLowerCase() === "superadmin";
   const [markDate, setMarkDate] = useState(null);
   const [rows, setRows] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -632,23 +682,32 @@ function EmployeeAttendanceDetail({ employee, onBack }) {
   const [page, setPage] = useState(1);
   const PAGE_SIZE = 10;
 
+  const monthParams = {
+    employee_id: employee.id,
+    date_from: isoDate(viewYear, viewMonth, 1),
+    date_to: isoDate(viewYear, viewMonth, new Date(viewYear, viewMonth, 0).getDate()),
+    missing: "include",
+  };
+  const latestLoad = useRef(0);
+
   async function load() {
+    const thisLoad = ++latestLoad.current;
     setLoading(true);
     setError("");
     try {
-      const list = await fetchAllPages("/api/attendance/attendance/");
-      setRows(list.filter((r) => r && r.employee_id === employee.id));
+      const list = await fetchAllPages("/api/attendance/attendance/", monthParams);
+      if (thisLoad === latestLoad.current) setRows(list);
     } catch {
-      setError("Couldn't load this employee's attendance.");
+      if (thisLoad === latestLoad.current) setError("Couldn't load this employee's attendance.");
     } finally {
-      setLoading(false);
+      if (thisLoad === latestLoad.current) setLoading(false);
     }
   }
 
   useEffect(() => {
     load();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [employee.id]);
+  }, [employee.id, viewYear, viewMonth]);
 
   useEffect(() => {
     setPage(1);
@@ -688,6 +747,8 @@ function EmployeeAttendanceDetail({ employee, onBack }) {
   const halfDays = monthRows.filter((r) => r.status === "HALF_DAY").length;
   const absentDays = monthRows.filter((r) => r.status === "ABSENT").length;
   const lateDays = monthRows.filter((r) => r.status === "LATE").length;
+  const shortDays = monthRows.filter((r) => r.status === "SHORT_LEAVE").length;
+  const leaveDays = monthRows.filter((r) => r.status === "LEAVE").length;
 
   const totalPages = Math.max(1, Math.ceil(dailyRows.length / PAGE_SIZE));
   const pageRows = dailyRows.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -704,7 +765,7 @@ function EmployeeAttendanceDetail({ employee, onBack }) {
   async function downloadCsv() {
     try {
       const { data } = await api.get("/api/attendance/attendance/export_csv/", {
-        params: { year: viewYear, month: viewMonth, employee_id: employee.id },
+        params: monthParams,
         responseType: "blob",
       });
       const url = window.URL.createObjectURL(new Blob([data], { type: "text/csv" }));
@@ -762,12 +823,14 @@ function EmployeeAttendanceDetail({ employee, onBack }) {
         <Loading />
       ) : (
         <>
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+          <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-4">
             <StatTile icon="fa-solid fa-briefcase" label="Total working days" value={workingDaysTotal} />
             <StatTile icon="fa-solid fa-calendar-check" label="Present days" value={presentDays} />
             <StatTile icon="fa-solid fa-mug-hot" label="Half days" value={halfDays} />
             <StatTile icon="fa-solid fa-calendar-xmark" label="Absent days" value={absentDays} />
             <StatTile icon="fa-solid fa-clock" label="Late days" value={lateDays} />
+            <StatTile icon="fa-solid fa-person-walking-arrow-right" label="Short days" value={shortDays} />
+            <StatTile icon="fa-solid fa-umbrella-beach" label="Leave days" value={leaveDays} />
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-6">
@@ -795,7 +858,7 @@ function EmployeeAttendanceDetail({ employee, onBack }) {
                         <td className="px-1 py-2 text-muted font-mono whitespace-nowrap">{d.record ? formatTime(d.record.check_in) : "—"}</td>
                         <td className="px-1 py-2 text-muted font-mono whitespace-nowrap">{d.record ? formatTime(d.record.check_out) : "—"}</td>
                         <td className="px-1 py-2 text-muted font-mono whitespace-nowrap">{d.record?.hours_worked || "—"}</td>
-                        <td className="px-1 py-2 text-muted whitespace-nowrap">{d.record?.location_display || "—"}</td>
+                        <td className="px-1 py-2 text-muted whitespace-nowrap">{(d.record?.check_in && d.record.location_display) || "—"}</td>
                         <td className="px-1 py-2 whitespace-nowrap">
                           {d.record ? (
                             <StatusPill status={d.record.status} />
@@ -879,7 +942,7 @@ function SelfStatusBar() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.id]);
 
-  const isCheckedIn = Boolean(todayRow);
+  const isCheckedIn = Boolean(todayRow?.check_in);
   const isCheckedOut = Boolean(todayRow?.check_out);
 
   async function checkIn() {
@@ -931,38 +994,236 @@ function SelfStatusBar() {
   );
 }
 
+const RANGES = [
+  { key: "1", label: "Today" },
+  { key: "2", label: "2 days" },
+  { key: "3", label: "3 days" },
+  { key: "7", label: "1 week" },
+  { key: "15", label: "15 days" },
+  { key: "month", label: "Month" },
+  { key: "custom", label: "Custom" },
+];
+
+function dateStrOf(date) {
+  return isoDate(date.getFullYear(), date.getMonth() + 1, date.getDate());
+}
+
+function longDate(dateStr) {
+  return new Date(`${dateStr}T00:00:00`).toLocaleDateString("en-GB", {
+    weekday: "short", day: "numeric", month: "short", year: "numeric",
+  });
+}
+
+function EmployeeFilters({ departments, department, onDepartment, search, onSearch }) {
+  return (
+    <div className="flex items-center gap-2 flex-wrap">
+      {departments.length > 0 && (
+        <select
+          aria-label="Department"
+          value={department}
+          onChange={(e) => onDepartment(e.target.value)}
+          className="bg-panel2 border border-line rounded-lg px-2.5 py-1.5 text-sm text-ink outline-none focus:border-signal"
+        >
+          <option value="ALL">All departments</option>
+          {departments.map((d) => (
+            <option key={d.id} value={d.id}>{d.name}</option>
+          ))}
+        </select>
+      )}
+      <div className="relative">
+        <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-muted text-xs"></i>
+        <input
+          placeholder="Search employee…"
+          value={search}
+          onChange={(e) => onSearch(e.target.value)}
+          className="bg-panel2 border border-line rounded-lg pl-8 pr-3 py-1.5 text-sm text-ink outline-none focus:border-signal w-56"
+        />
+      </div>
+    </div>
+  );
+}
+
+// Everyone's attendance for the chosen days; the CSV holds exactly the same records.
+function AttendanceRecords({ departments }) {
+  const today = todayStr();
+  const [range, setRange] = useState("1");
+  const [month, setMonth] = useState(() => ({ year: new Date().getFullYear(), month: new Date().getMonth() + 1 }));
+  const [custom, setCustom] = useState({ from: today, to: today });
+  const [department, setDepartment] = useState("ALL");
+  const [search, setSearch] = useState("");
+  const [appliedSearch, setAppliedSearch] = useState("");
+  const [missingOnly, setMissingOnly] = useState(false);
+  const [csvBusy, setCsvBusy] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => setAppliedSearch(search.trim()), 300);
+    return () => clearTimeout(timer);
+  }, [search]);
+
+  let from;
+  let to = today;
+  if (range === "month") {
+    from = isoDate(month.year, month.month, 1);
+    to = dateStrOf(new Date(month.year, month.month, 0));
+  } else if (range === "custom") {
+    [from, to] = [custom.from || today, custom.to || today].sort();
+  } else {
+    const start = new Date();
+    start.setDate(start.getDate() - (Number(range) - 1));
+    from = dateStrOf(start);
+  }
+
+  const query = new URLSearchParams({ date_from: from, date_to: to, missing: missingOnly ? "only" : "include" });
+  if (department !== "ALL") query.set("department", department);
+  if (appliedSearch) query.set("search", appliedSearch);
+  const {
+    items, page, count, hasNext, hasPrevious, loading, error, setError, goToPage,
+  } = usePaginatedList(`/api/attendance/attendance/?${query}`, "Couldn't load the attendance.");
+
+  async function downloadCsv() {
+    setCsvBusy(true);
+    setError("");
+    try {
+      const { data } = await api.get(`/api/attendance/attendance/export_csv/?${query}`, { responseType: "blob" });
+      const url = window.URL.createObjectURL(new Blob([data], { type: "text/csv" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = from === to ? `attendance_${from}.csv` : `attendance_${from}_to_${to}.csv`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      setError("Couldn't download the attendance CSV.");
+    } finally {
+      setCsvBusy(false);
+    }
+  }
+
+  return (
+    <Card className="p-5">
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div>
+          <h3 className="font-display text-base font-bold text-ink">Attendance records</h3>
+          <p className="text-xs text-muted mt-1">
+            {from === to ? longDate(from) : `${longDate(from)} to ${longDate(to)}`}
+            {!loading && ` · ${count} ${count === 1 ? "record" : "records"}`}
+          </p>
+        </div>
+        <Button onClick={downloadCsv} disabled={csvBusy || loading || count === 0}>
+          <i className="fa-solid fa-file-arrow-down"></i> {csvBusy ? "Preparing…" : "Export sheet"}
+        </Button>
+      </div>
+
+      <div className="flex items-center justify-between gap-3 flex-wrap my-4">
+        <div className="flex items-center gap-2 flex-wrap">
+          {RANGES.map((r) => (
+            <button
+              key={r.key}
+              onClick={() => setRange(r.key)}
+              className={`attendance-filter ${range === r.key ? "active" : ""}`}
+            >
+              {r.label}
+            </button>
+          ))}
+          {range === "month" && (
+            <MonthYearPicker year={month.year} month={month.month} onChange={(y, m) => setMonth({ year: y, month: m })} />
+          )}
+          {range === "custom" && ["from", "to"].map((key) => (
+            <label key={key} className="flex items-center gap-1.5 text-xs text-muted">
+              {key === "from" ? "From" : "To"}
+              <input
+                type="date" max={today} value={custom[key]}
+                onChange={(e) => setCustom({ ...custom, [key]: e.target.value })}
+                className="bg-panel2 border border-line rounded-lg px-2.5 py-1.5 text-sm text-ink outline-none focus:border-signal"
+              />
+            </label>
+          ))}
+        </div>
+        <label className="flex items-center gap-2 text-xs text-ink cursor-pointer">
+          <input type="checkbox" className="accent-signal" checked={missingOnly} onChange={(e) => setMissingOnly(e.target.checked)} />
+          Only people who did not mark attendance
+        </label>
+        <EmployeeFilters
+          departments={departments}
+          department={department} onDepartment={setDepartment}
+          search={search} onSearch={setSearch}
+        />
+      </div>
+
+      <ErrorBanner message={error} />
+
+      {loading ? (
+        <Loading />
+      ) : items.length === 0 ? (
+        <EmptyState icon="fa-solid fa-calendar" title="No attendance for these days" hint="Choose other days, or change the filters." />
+      ) : (
+        <>
+          <div className="overflow-x-auto -mx-1">
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b border-line text-left text-[11px] uppercase tracking-wide text-muted">
+                  {["Date", "Employee", "Department", "Check in", "Check out", "Hours", "Status"].map((title) => (
+                    <th key={title} className="px-1 py-2 font-medium">{title}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((r) => (
+                  <tr key={`${r.employee_id}-${r.date}`} className="border-b border-line last:border-0">
+                    <td className="px-1 py-2.5 text-muted whitespace-nowrap">{longDate(r.date)}</td>
+                    <td className="px-1 py-2.5 text-ink font-medium whitespace-nowrap">{r.employee_display_name}</td>
+                    <td className="px-1 py-2.5 text-muted whitespace-nowrap">{r.department_name || "—"}</td>
+                    <td className="px-1 py-2.5 text-muted font-mono whitespace-nowrap">{formatTime(r.check_in)}</td>
+                    <td className="px-1 py-2.5 text-muted font-mono whitespace-nowrap">{formatTime(r.check_out)}</td>
+                    <td className="px-1 py-2.5 text-muted font-mono whitespace-nowrap">{r.hours_worked || "—"}</td>
+                    <td className="px-1 py-2.5 whitespace-nowrap"><StatusPill status={r.status} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <Pagination page={page} count={count} hasNext={hasNext} hasPrevious={hasPrevious} onPageChange={goToPage} />
+        </>
+      )}
+    </Card>
+  );
+}
+
 function ManagerAttendanceRoster({ onSelectEmployee }) {
-  const { canSeeAllDepartments } = useAuth();
+  const { canSeeAllEmployees, isBusinessHead } = useAuth();
+  const canFilterDepartments = canSeeAllEmployees || isBusinessHead;
   const [employees, setEmployees] = useState([]);
   const [designations, setDesignations] = useState({});
   const [departments, setDepartments] = useState([]);
   const [attendance, setAttendance] = useState([]);
+  const [missingToday, setMissingToday] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [search, setSearch] = useState("");
   const [deptFilter, setDeptFilter] = useState("ALL");
-  const [showFilters, setShowFilters] = useState(false);
-  const [viewYear, setViewYear] = useState(() => new Date().getFullYear());
-  const [viewMonth, setViewMonth] = useState(() => new Date().getMonth() + 1);
-  const [csvBusy, setCsvBusy] = useState(false);
 
   async function load() {
     setLoading(true);
     setError("");
     try {
-      const [emps, profiles, atts] = await Promise.all([
+      const now = todayStr();
+      const [emps, profiles, atts, missing] = await Promise.all([
         fetchAllPages("/api/auth/employees/"),
         fetchAllPages("/api/employees/profiles/"),
         fetchAllPages("/api/attendance/attendance/"),
+        api.get("/api/attendance/attendance/", { params: { date_from: now, date_to: now, missing: "only", page_size: 1 } }),
       ]);
+      setMissingToday(missing.data.count);
       setEmployees(emps);
       const map = {};
       profiles.forEach((p) => { if (p.designation) map[p.user_id] = p.designation; });
       setDesignations(map);
       setAttendance(atts);
-      if (canSeeAllDepartments) {
+      if (canFilterDepartments) {
         const depts = await fetchAllPages("/api/auth/departments/");
-        setDepartments(depts);
+        // A business head only needs the departments they can actually see.
+        setDepartments(canSeeAllEmployees ? depts : depts.filter((d) => emps.some((e) => e.department === d.id)));
       }
     } catch {
       setError("Couldn't load the employee roster.");
@@ -977,12 +1238,12 @@ function ManagerAttendanceRoster({ onSelectEmployee }) {
   }, []);
 
   const today = todayStr();
-  const monthPrefix = `${viewYear}-${pad2(viewMonth)}`;
+  const monthPrefix = today.slice(0, 7);
   const todayAttendance = useMemo(() => attendance.filter((a) => a.date === today), [attendance, today]);
   const monthAttendance = useMemo(() => attendance.filter((a) => a.date?.startsWith(monthPrefix)), [attendance, monthPrefix]);
 
   const statusCounts = useMemo(() => {
-    const counts = { PRESENT: 0, LATE: 0, HALF_DAY: 0, ABSENT: 0 };
+    const counts = { PRESENT: 0, LATE: 0, HALF_DAY: 0, SHORT_LEAVE: 0, LEAVE: 0 };
     todayAttendance.forEach((a) => { if (counts[a.status] !== undefined) counts[a.status] += 1; });
     return counts;
   }, [todayAttendance]);
@@ -1008,85 +1269,35 @@ function ManagerAttendanceRoster({ onSelectEmployee }) {
     });
   }, [employees, search, deptFilter]);
 
-  async function downloadTeamCsv() {
-    setCsvBusy(true);
-    setError("");
-    try {
-      const { data } = await api.get("/api/attendance/attendance/export_csv/", {
-        params: { year: viewYear, month: viewMonth },
-        responseType: "blob",
-      });
-      const url = window.URL.createObjectURL(new Blob([data], { type: "text/csv" }));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = `attendance_${viewYear}-${pad2(viewMonth)}.csv`;
-      document.body.appendChild(link);
-      link.click();
-      link.remove();
-      window.URL.revokeObjectURL(url);
-    } catch {
-      setError("Couldn't download the team attendance CSV.");
-    } finally {
-      setCsvBusy(false);
-    }
-  }
-
   if (loading) return <Loading />;
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <SelfStatusBar />
-        <div className="flex items-center gap-2 flex-wrap">
-          <MonthYearPicker year={viewYear} month={viewMonth} onChange={(y, m) => { setViewYear(y); setViewMonth(m); }} />
-          <Button variant="ghost" onClick={() => setShowFilters((v) => !v)}>
-            <i className="fa-solid fa-filter"></i> Filter
-          </Button>
-          <Button variant="ghost" onClick={downloadTeamCsv} disabled={csvBusy}>
-            <i className="fa-solid fa-file-arrow-down"></i> {csvBusy ? "Preparing…" : "Download CSV"}
-          </Button>
-        </div>
-      </div>
+      <SelfStatusBar />
 
       <ErrorBanner message={error} />
 
-      {showFilters && canSeeAllDepartments && (
-        <Card className="p-4 flex items-center gap-3">
-          <label className="text-xs font-medium text-muted">Department</label>
-          <select
-            value={deptFilter}
-            onChange={(e) => setDeptFilter(e.target.value)}
-            className="bg-panel2 border border-line rounded-lg px-2.5 py-1.5 text-sm text-ink outline-none focus:border-signal"
-          >
-            <option value="ALL">All departments</option>
-            {departments.map((d) => (
-              <option key={d.id} value={d.id}>{d.name}</option>
-            ))}
-          </select>
-        </Card>
-      )}
-
-      <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatTile icon="fa-solid fa-users" label="Total employees" value={totalEmployees} hint="All active employees" />
         <StatTile icon="fa-solid fa-circle-check" label="Present today" value={statusCounts.PRESENT} hint={`${pct(statusCounts.PRESENT)}% of total`} />
         <StatTile icon="fa-solid fa-clock" label="Late today" value={statusCounts.LATE} hint={`${pct(statusCounts.LATE)}% of total`} />
         <StatTile icon="fa-solid fa-mug-hot" label="Half day" value={statusCounts.HALF_DAY} hint={`${pct(statusCounts.HALF_DAY)}% of total`} />
-        <StatTile icon="fa-solid fa-calendar-xmark" label="Absent today" value={statusCounts.ABSENT} hint={`${pct(statusCounts.ABSENT)}% of total`} />
+        <StatTile icon="fa-solid fa-person-walking-arrow-right" label="Short today" value={statusCounts.SHORT_LEAVE} hint={`${pct(statusCounts.SHORT_LEAVE)}% of total`} />
+        <StatTile icon="fa-solid fa-umbrella-beach" label="On leave today" value={statusCounts.LEAVE} hint={`${pct(statusCounts.LEAVE)}% of total`} />
+        <StatTile icon="fa-solid fa-calendar-xmark" label="Not checked in today" value={missingToday} hint={`${pct(missingToday)}% of total`} />
         <StatTile icon="fa-solid fa-hourglass-half" label="Avg. work hours" value={avgHoursLabel} hint="This month average" />
       </div>
+
+      <AttendanceRecords departments={canFilterDepartments ? departments : []} />
 
       <Card className="p-5">
         <div className="flex items-center justify-between mb-4 gap-3 flex-wrap">
           <h3 className="font-display text-base font-bold text-ink">Employees</h3>
-          <div className="relative">
-            <i className="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-muted text-xs"></i>
-            <input
-              placeholder="Search employee…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="bg-panel2 border border-line rounded-lg pl-8 pr-3 py-1.5 text-sm text-ink outline-none focus:border-signal w-56"
-            />
-          </div>
+          <EmployeeFilters
+            departments={canFilterDepartments ? departments : []}
+            department={deptFilter} onDepartment={setDeptFilter}
+            search={search} onSearch={setSearch}
+          />
         </div>
 
         {filteredEmployees.length === 0 ? (
@@ -1130,15 +1341,21 @@ function ManagerAttendanceRoster({ onSelectEmployee }) {
 /* ============================== Page ============================== */
 
 export default function Attendance() {
-  const { user, canSeeAllDepartments, isTeamLead } = useAuth();
-  const canManage = canSeeAllDepartments || isTeamLead;
+  const { user, canSeeOtherEmployees } = useAuth();
   const [selectedEmployee, setSelectedEmployee] = useState(null);
+  const [showMine, setShowMine] = useState(false);
 
   return (
     <div>
       <style>{ATTENDANCE_STYLES}</style>
       <PageHeader eyebrow="Presence" title="Attendance" icon="fa-solid fa-user-clock" />
-      {!canManage ? (
+      {canSeeOtherEmployees && !selectedEmployee && (
+        <div className="flex gap-2 mb-5">
+          <button onClick={() => setShowMine(false)} className={`attendance-filter ${showMine ? "" : "active"}`}>Everyone</button>
+          <button onClick={() => setShowMine(true)} className={`attendance-filter ${showMine ? "active" : ""}`}>My attendance</button>
+        </div>
+      )}
+      {!canSeeOtherEmployees || showMine ? (
         <MyAttendancePanel user={user} />
       ) : selectedEmployee ? (
         <EmployeeAttendanceDetail employee={selectedEmployee} onBack={() => setSelectedEmployee(null)} />

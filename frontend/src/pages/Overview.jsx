@@ -8,8 +8,11 @@ import { Card, Loading, StatusPill } from "../components/ui";
 const ROLE_ACCESS_LABEL = {
   ADMIN: "Full Admin Access",
   CEO: "Full Admin Access",
-  CTO: "Full Admin Access",
+  COO: "Full Admin Access",
+  CTO: "Development Department Access",
   HR: "Full Admin Access",
+  OPERATION_MANAGER: "View-Only Access (All Departments)",
+  BUSINESS_HEAD: "Sales & Marketing Access",
   FINANCE: "Finance Access",
   TEAM_LEAD: "Department Lead Access",
   EMPLOYEE: "Standard Employee Access",
@@ -42,10 +45,10 @@ function DepartmentBoard() {
     async function load() {
       try {
         const [deptRes, empRes, taskRes, attRes] = await Promise.all([
-          api.get("/api/auth/departments/"),
-          api.get("/api/auth/employees/"),
-          api.get("/api/tasks/tasks/"),
-          api.get("/api/attendance/attendance/"),
+          api.get("/api/auth/departments/", { params: { page_size: 500 } }),
+          api.get("/api/auth/employees/", { params: { page_size: 500 } }),
+          api.get("/api/tasks/tasks/", { params: { page_size: 500 } }),
+          api.get("/api/attendance/attendance/", { params: { page_size: 500 } }),
         ]);
         if (cancelled) return;
         const depts = Array.isArray(deptRes.data?.results) ? deptRes.data.results : (Array.isArray(deptRes.data) ? deptRes.data : []);
@@ -105,7 +108,7 @@ function DepartmentBoard() {
                       <span className="text-amber">{pending} pending</span>
                       <span className="text-signal">{started} started</span>
                       <span className="text-mint">{done} done</span>
-                      <StatusPill status={attendanceToday[emp.id] || (["ADMIN", "CEO", "CTO"].includes(emp.role) ? "PRESENT" : "ABSENT")} />
+                      <StatusPill status={attendanceToday[emp.id] || (["ADMIN", "CEO", "COO", "CTO"].includes(emp.role) ? "PRESENT" : "ABSENT")} />
                     </div>
                   </div>
                 );
@@ -206,7 +209,7 @@ function QuickLink({ link }) {
 }
 
 export default function Overview() {
-  const { user, canSeeAllDepartments } = useAuth();
+  const { user, canSeeAllDepartments, isCTO, isBusinessHead } = useAuth();
   const showToast = useShellToast();
   const [loading, setLoading] = useState(true);
   const [departmentName, setDepartmentName] = useState(null);
@@ -254,7 +257,7 @@ export default function Overview() {
             tasksCompleted: tasks.filter((t) => t && t.status === "COMPLETED").length,
             reportsTotal: typeof reportsData?.count === "number" ? reportsData.count : 0,
             leavesTotal: typeof leavesData?.count === "number" ? leavesData.count : 0,
-            attendanceThisMonth: mine.filter((a) => a.date?.startsWith(monthPrefix)).length,
+            attendanceThisMonth: mine.filter((a) => a.check_in && a.date?.startsWith(monthPrefix)).length,
           });
           setDepartmentName(meData?.department_name || null);
           setTodayAttendance(todayRow);
@@ -269,11 +272,15 @@ export default function Overview() {
     return () => { cancelled = true; };
   }, [user?.id]);
 
+  // Approved leave adds today's row before any check-in.
+  const isCheckedIn = Boolean(todayAttendance?.check_in);
+  const isCheckedOut = Boolean(todayAttendance?.check_out);
+
   async function toggleAttendance() {
     if (attendanceBusy) return;
     setAttendanceBusy(true);
     try {
-      if (todayAttendance && !todayAttendance.check_out) {
+      if (isCheckedIn && !isCheckedOut) {
         // ON -> OFF: check out.
         const { data } = await api.post("/api/attendance/attendance/check_out/");
         setTodayAttendance(data);
@@ -295,8 +302,6 @@ export default function Overview() {
   const hour = new Date().getHours();
   const greeting = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const accessLabel = ROLE_ACCESS_LABEL[user?.role] || "Standard Employee Access";
-  const isCheckedIn = Boolean(todayAttendance);
-  const isCheckedOut = Boolean(todayAttendance?.check_out);
   const completionPct = stats.tasksTotal > 0 ? Math.round((stats.tasksCompleted / stats.tasksTotal) * 100) : 0;
   const attendanceValue = stats.attendanceThisMonth;
   const attendanceBackLabel = attendanceValue === 1 ? "Day" : "Days";
@@ -445,7 +450,7 @@ export default function Overview() {
               </div>
             </section>
 
-            {canSeeAllDepartments && (
+            {(canSeeAllDepartments || isCTO || isBusinessHead) && (
               <section className="space-y-4">
                 <h3 className="text-lg font-extrabold text-ink">By department</h3>
                 <DepartmentBoard />

@@ -1,11 +1,9 @@
 import { useEffect, useState } from "react";
 import api from "../api/client";
-import { useAuth } from "../context/useAuth";
 import { usePaginatedList } from "../hooks/usePaginatedList";
 import { PageHeader, Card, StatusPill, EmptyState, Loading, ErrorBanner, Button, Pagination, Avatar } from "../components/ui";
 
 export default function Reports() {
-  const { canSeeAllDepartments, isTeamLead } = useAuth();
   const {
     items: reports, page, count, hasNext, hasPrevious, loading, error, setError, goToPage, reload,
   } = usePaginatedList("/api/reports/reports/", "Couldn't load reports.");
@@ -18,8 +16,6 @@ export default function Reports() {
     task_id: "",
     hours_worked: "",
   });
-
-  const canReview = canSeeAllDepartments || isTeamLead;
 
   useEffect(() => {
     if (showForm) {
@@ -201,7 +197,7 @@ export default function Reports() {
                 </div>
               )}
 
-              {canReview && r.review_status === "PENDING_REVIEW" && (
+              {r.can_review && (
                 <div className="flex gap-2 mt-2 flex-wrap">
                   <input
                     placeholder="Add a review note (optional)"

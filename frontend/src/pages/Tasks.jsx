@@ -200,8 +200,12 @@ const EMPTY_FORM = {
 };
 
 export default function Tasks() {
-  const { user, canManageTasksAll } = useAuth();
+  const { user, canManageTasksAll, canSeeOtherEmployees } = useAuth();
   const canAssign = canManageTasksAll;
+  const canReportAll = canAssign || canSeeOtherEmployees;
+  // Seeing a task is not enough: its owner has to be someone this user manages.
+  const canChange = (task) => task.assigned_to_id === user?.id
+    || (canAssign && employees.some((e) => e.id === task.assigned_to_id));
 
   const [allTasks, setAllTasks] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -248,8 +252,8 @@ export default function Tasks() {
   useEffect(() => {
     if (!canAssign) return;
     api
-      .get("/api/auth/employees/", { params: { page_size: 500 } })
-      .then(({ data }) => setEmployees(data.results || data))
+      .get("/api/auth/employees/directory/", { params: { for: "tasks" } })
+      .then(({ data }) => setEmployees(data))
       .catch(() => {
         // employee picker is best-effort — form falls back gracefully if empty
       });
@@ -320,7 +324,7 @@ export default function Tasks() {
   }
 
   function runReport(format, period = reportPeriod) {
-    const allEmployees = canAssign && reportScope === "all";
+    const allEmployees = canReportAll && reportScope === "all";
     const scoped = allEmployees ? allTasks : allTasks.filter((t) => t.assigned_to_id === user?.id);
     const scopeLabel = allEmployees ? "All employees" : user?.username || "me";
     if (format === "csv") {
@@ -427,7 +431,7 @@ export default function Tasks() {
                 ))}
               </select>
             </label>
-            {canAssign && (
+            {canReportAll && (
               <label className="text-xs text-muted font-medium">
                 Employees
                 <select
@@ -775,18 +779,20 @@ export default function Tasks() {
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0 self-start md:self-center pt-2 md:pt-0">
-                      <select
-                        value={t.status}
-                        onChange={(e) => updateStatus(t.id, e.target.value)}
-                        className="bg-panel2 border border-line rounded-lg px-2.5 py-1.5 text-sm text-ink outline-none focus:border-signal"
-                      >
-                        {STATUS_OPTIONS.map((s) => (
-                          <option key={s} value={s}>
-                            {s.replace("_", " ")}
-                          </option>
-                        ))}
-                      </select>
-                      {(canAssign || t.assigned_to_id === user?.id) && (
+                      {canChange(t) && (
+                        <select
+                          value={t.status}
+                          onChange={(e) => updateStatus(t.id, e.target.value)}
+                          className="bg-panel2 border border-line rounded-lg px-2.5 py-1.5 text-sm text-ink outline-none focus:border-signal"
+                        >
+                          {STATUS_OPTIONS.map((s) => (
+                            <option key={s} value={s}>
+                              {s.replace("_", " ")}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+                      {canChange(t) && (
                         <button
                           onClick={() => handleDelete(t)}
                           title="Delete task"

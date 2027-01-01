@@ -8,7 +8,8 @@ from .permissions import IsFinanceOrHR
 
 class PayslipViewSet(viewsets.ModelViewSet):
     """
-    - Finance/HR: full access, can generate payslips for any employee.
+    - Finance/HR/Admin/COO, and people given "manage payroll": full access, can
+      generate payslips for any employee.
     - Everyone else: can only ever see their OWN payslips. No exceptions -
       not even CEO/CTO/Team Lead can see another employee's salary here.
     """
@@ -17,7 +18,7 @@ class PayslipViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         user = self.request.user
-        if user.is_admin or user.is_finance or user.is_hr:
+        if user.can_manage_payroll:
             return Payslip.objects.all()
         return Payslip.objects.filter(employee_id=user.id)
 

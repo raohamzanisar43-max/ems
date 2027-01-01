@@ -6,8 +6,21 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import User
+from .models import GRANTABLE_PERMISSIONS, User
 from apps.employees.models import EmployeeProfile
+
+
+def get_or_create_profile(user):
+    # The app shell and the Settings page can both ask for a new user's profile
+    # at the same moment, so creation has to tolerate a race.
+    profile, _ = EmployeeProfile.objects.get_or_create(
+        user_id=user.id,
+        defaults={
+            "username": user.username,
+            "department_id": user.department_id,
+        },
+    )
+    return profile
 
 
 class MyProfileSerializer(serializers.ModelSerializer):
@@ -55,6 +68,9 @@ class MyProfileSerializer(serializers.ModelSerializer):
             "reporting_manager_name",
             "profile_picture",
             "profile_picture_url",
+            # What the menus show; lets a change by HR apply without a new login.
+            *GRANTABLE_PERMISSIONS,
+            "granted_permissions",
         ]
 
         read_only_fields = [
@@ -158,20 +174,7 @@ class MyProfileView(APIView):
     def get(self, request):
         user = request.user
 
-        employee_profile = EmployeeProfile.objects.filter(
-            user_id=user.id
-        ).first()
-
-        if not employee_profile:
-            employee_profile = EmployeeProfile.objects.create(
-                user_id=user.id,
-                username=user.username,
-                department_id=(
-                    user.department_id
-                    if user.department_id
-                    else None
-                ),
-            )
+        employee_profile = get_or_create_profile(user)
 
         return Response({
             "user": MyProfileSerializer(
@@ -189,16 +192,7 @@ class MyProfileView(APIView):
     def patch(self, request):
         user = request.user
 
-        employee_profile = EmployeeProfile.objects.filter(
-            user_id=user.id
-        ).first()
-
-        if not employee_profile:
-            employee_profile = EmployeeProfile.objects.create(
-                user_id=user.id,
-                username=user.username,
-                department_id=user.department_id,
-            )
+        employee_profile = get_or_create_profile(user)
 
         user_allowed_fields = [
             "first_name",

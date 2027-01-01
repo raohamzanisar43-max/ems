@@ -1,22 +1,22 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import api from "../api/client";
+import PersonPermissions from "../components/PersonPermissions";
+import { PERMISSIONS } from "../constants/access";
 import { PageHeader, Card, Loading, ErrorBanner } from "../components/ui";
 
-const COLUMNS = [
-  { key: "can_see_all_departments", label: "All departments" },
-  { key: "can_manage_employees", label: "Manage employees" },
-  { key: "can_manage_payroll", label: "Manage payroll" },
-  { key: "can_review_leaves_reports", label: "Review leaves & reports" },
-  { key: "can_manage_tasks_all", label: "Manage all tasks" },
-];
-
 // Matches the exact logic on the User model (apps/users/models.py) for the
-// 7 built-in roles — this is a read-only mirror, not a separate source of truth.
+// built-in roles — this is a read-only mirror, not a separate source of truth.
 const SYSTEM_ROLES = [
   { name: "Admin", can_see_all_departments: true, can_manage_employees: true, can_manage_payroll: true, can_review_leaves_reports: true, can_manage_tasks_all: true },
   { name: "CEO", can_see_all_departments: true, can_manage_employees: true, can_manage_payroll: false, can_review_leaves_reports: true, can_manage_tasks_all: true },
-  { name: "CTO", can_see_all_departments: true, can_manage_employees: true, can_manage_payroll: false, can_review_leaves_reports: true, can_manage_tasks_all: true },
+  { name: "COO", can_see_all_departments: true, can_manage_employees: true, can_manage_payroll: true, can_review_leaves_reports: true, can_manage_tasks_all: true },
+  { name: "CTO (Development only)", can_see_all_departments: false, can_manage_employees: true, can_manage_payroll: false, can_review_leaves_reports: true, can_manage_tasks_all: true },
   { name: "HR", can_see_all_departments: true, can_manage_employees: true, can_manage_payroll: true, can_review_leaves_reports: true, can_manage_tasks_all: true },
+  { name: "Operation Manager (reports to COO)", can_see_all_departments: true, can_manage_employees: false, can_manage_payroll: false, can_review_leaves_reports: false, can_manage_tasks_all: false },
+  { name: "Business Head (Sales & Marketing only)", can_see_all_departments: false, can_manage_employees: true, can_manage_payroll: false, can_review_leaves_reports: true, can_manage_tasks_all: true },
+  { name: "Information Security (reports to Operation Manager)", can_see_all_departments: false, can_manage_employees: false, can_manage_payroll: false, can_review_leaves_reports: false, can_manage_tasks_all: false },
+  { name: "Project Manager (reports to Operation Manager)", can_see_all_departments: false, can_manage_employees: false, can_manage_payroll: false, can_review_leaves_reports: false, can_manage_tasks_all: false },
   { name: "Finance", can_see_all_departments: false, can_manage_employees: false, can_manage_payroll: true, can_review_leaves_reports: false, can_manage_tasks_all: false },
   { name: "Team Lead", can_see_all_departments: false, can_manage_employees: true, can_manage_payroll: false, can_review_leaves_reports: true, can_manage_tasks_all: true },
   { name: "Employee", can_see_all_departments: false, can_manage_employees: false, can_manage_payroll: false, can_review_leaves_reports: false, can_manage_tasks_all: false },
@@ -54,10 +54,12 @@ export default function Permissions() {
 
       <ErrorBanner message={error} />
 
-      <p className="text-sm text-muted mb-5">
-        A read-only overview of what each role — built-in or custom — currently has access to.
-        To grant a different set of permissions, create a new role on the{" "}
-        <span className="text-signal font-medium">Roles</span> page.
+      <PersonPermissions customRoles={customRoles} />
+
+      <h2 className="text-ink font-semibold">What each role can do</h2>
+      <p className="text-sm text-muted mt-1 mb-4">
+        To give several people the same extra access, create a role on the{" "}
+        <Link to="/roles" className="text-signal font-medium hover:underline">Roles</Link> page.
       </p>
 
       {loading ? (
@@ -69,7 +71,7 @@ export default function Permissions() {
               <thead>
                 <tr className="border-b border-line text-left text-xs uppercase tracking-wide text-muted">
                   <th className="px-5 py-3 font-medium">Role</th>
-                  {COLUMNS.map((c) => (
+                  {PERMISSIONS.map((c) => (
                     <th key={c.key} className="px-5 py-3 font-medium text-center">{c.label}</th>
                   ))}
                 </tr>
@@ -87,7 +89,7 @@ export default function Permissions() {
                         </span>
                       </div>
                     </td>
-                    {COLUMNS.map((c) => (
+                    {PERMISSIONS.map((c) => (
                       <td key={c.key} className="px-5 py-3 text-center">
                         <Check on={!!row[c.key]} />
                       </td>

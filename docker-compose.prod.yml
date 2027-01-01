@@ -27,8 +27,9 @@ services:
     volumes:
       - ems_media:/app/backend/media
 
-  # Emails anyone who checked in but forgot to check out (after
-  # CHECKOUT_REMINDER_TIME, default 19:00 local). Idempotent, so polling is safe.
+  # Every minute: EMS/WhatsApp alerts for missing check-ins and check-outs, and
+  # the admins' summary email (after CHECKOUT_REMINDER_TIME, default 19:00 local).
+  # Both are idempotent, so polling is safe.
   scheduler:
     build: .
     restart: unless-stopped
@@ -37,7 +38,7 @@ services:
         condition: service_healthy
     env_file:
       - .env
-    command: ["sh", "-c", "while true; do python manage.py send_checkout_reminders; sleep 300; done"]
+    command: ["sh", "-c", "while true; do python manage.py send_attendance_alerts; python manage.py send_checkout_reminders; sleep 60; done"]
 
 volumes:
   ems_db_data:
