@@ -585,6 +585,8 @@ class DateRangeTests(APITestCase):
         new = User.objects.create
         omar = new(username="omar", first_name="Omar", department=self.sales)
         new(username="boss", role="CEO")
+        new(username="chief-operating-officer", role="COO")
+        new(username="operations", role="OPERATION_MANAGER")
         new(username="gone", is_active_employee=False)
         new(username="starter", department=self.dev, date_joined_company="2026-01-13")
         User.objects.update(date_joined=at(9, 0) - timedelta(days=60))
@@ -604,9 +606,12 @@ class DateRangeTests(APITestCase):
             everyone = listed()
             self.assertEqual({(name, day) for name, day, status in everyone if status == "ABSENT"}, {
                 ("omar", 12), ("omar", 13), ("ali", 13), ("starter", 13), ("hr", 12), ("hr", 13),
-                ("lead", 12), ("lead", 13)})
+                ("lead", 12), ("lead", 13), ("boss", 12), ("boss", 13),
+                ("chief-operating-officer", 12), ("chief-operating-officer", 13),
+                ("operations", 12), ("operations", 13)})
             self.assertEqual({(name, day) for name, day, status in everyone if status == "NOT_CHECKED_IN"}, {
-                (name, 14) for name in ("ali", "sara", "omar", "starter", "hr", "lead")})
+                (name, 14) for name in ("ali", "sara", "omar", "starter", "hr", "lead", "boss",
+                                        "chief-operating-officer", "operations")})
             self.assertEqual({name for name, *_ in listed(self.lead)}, {"ali", "omar", "lead"})
             # An employee sees their own missed days, nobody else's.
             self.assertEqual(listed(self.ali), {("ali", 13, "ABSENT"), ("ali", 14, "NOT_CHECKED_IN")})
