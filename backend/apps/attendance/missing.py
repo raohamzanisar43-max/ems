@@ -13,8 +13,9 @@ from apps.users.models import User
 from .models import Attendance
 from .shift import LATE_AFTER, is_day_off
 
-# They are not expected to check in (the dashboard treats them the same).
-EXEMPT_ROLES = (User.Role.ADMIN, User.Role.CEO, User.Role.COO, User.Role.CTO)
+# The shared Admin account is not an employee attendance target. Company
+# leadership (CEO, COO, CTO, and other heads) are included like everyone else.
+EXEMPT_ROLES = (User.Role.ADMIN,)
 
 
 def expected_employees(users):
